@@ -96,9 +96,13 @@ jobs:
 
       - name: Smoke test the installer (Single PC)
         shell: pwsh
+        timeout-minutes: 10
         run: |
           $setup = (Get-ChildItem dist-installer\*.exe)[0].FullName
-          Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -Wait
+          # -Wait would also wait for the engine the installer starts, so wait for the setup process only.
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -PassThru
+          if (-not $p.WaitForExit(240000)) { Get-Content install.log -Tail 60; Write-Host "setup did not finish"; exit 1 }
+          Write-Host "setup exit code $($p.ExitCode)"
           $ok = $false
           for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep 2
