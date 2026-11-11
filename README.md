@@ -55,8 +55,9 @@ The engine enforces these on every request; hiding a button in the console is no
 
 ## Install on Windows
 
-1. Download `FaceRecognition-Setup-x.y.z.exe` and `fr-models.zip` from the Releases page into the **same folder**
-   (add `fr-models-ultra.zip` for the Ultra profile).
+1. Put `FaceRecognition-Setup-x.y.z.exe` (Releases page) and the models archive into the **same folder**.
+   The setup accepts `fr-models.zip` or `sakcy-models.zip`, plus `fr-models-ultra.zip` or
+   `sakcy-models-ultra-addon.zip` for the Ultra profile. The archive holds `person/`, `face/`, `rec/`, `spoof/`.
 2. Run the setup and choose **Single PC**, **Server** or **Station**.
 3. Open *Face Recognition*. On first start, create the main admin account. On a station, enter the server address
    (for example `http://192.168.1.10:8750`).
