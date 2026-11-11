@@ -1,0 +1,306 @@
+"""The engine core: models, gallery, enrolment, re-embedding, events and cameras."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from datetime import datetime, timedelta
+
+import cv2
+import numpy as np
+from sqlalchemy import delete, func, select
+
+from . import hardware, rules, vision
+from .config import Paths, Settings
+from .gallery import Gallery
+from .models import Embedder, FaceDetector, Liveness, PersonDetector
+from .store import (Camera, Embedding, Event, FaceSample, Person, Setting, Vault, Zone, open_db, utcnow)
+
+log = logging.getLogger(__name__)
+
+
+class EnrollError(Exception):
+    def __init__(self, code: str, **extra):
+        super().__init__(code)
+        self.code, self.extra = code, extra
+
+
+class Core:
+    def __init__(self, paths: Paths, load_models: bool = True):
+        paths.ensure()
+        self.paths = paths
+        self.Session = open_db(paths.db_url)
+        self.vault = Vault(paths.data_dir)
+        self.settings = self._load_settings()
+        self.hw = hardware.detect()
+        self.gallery = Gallery()
+        self.person: PersonDetector | None = None
+        self.face: FaceDetector | None = None
+        self.spoof: Liveness | None = None
+        self.embedders: list[Embedder] = []
+        self.flip_tta = False
+        self.active_profile = "cpu"
+        self.model_files: dict = {}
+        self.model_error = ""
+        self.reembed_state = {"running": False, "done": 0, "total": 0}
+        self.people: dict[int, rules.PersonInfo] = {}
+        self.zones: dict[int, rules.ZoneInfo] = {}
+        self.workers: dict[int, "CameraWorker"] = {}
+        self.events: deque[dict] = deque(maxlen=500)
+        self.event_seq = 0
+        self._cooldown: dict[tuple, float] = {}
+        self._lock = threading.RLock()
+        self._model_lock = threading.RLock()
+        self._reembed_lock = threading.Lock()
+        self._generation = 0
+        self.refresh_caches()
+        if load_models:
+            self.load_models()
+            self.sync_cameras()
+
+    # ------------------------------------------------------------ settings
+    def _load_settings(self) -> Settings:
+        with self.Session() as db:
+            row = db.get(Setting, "settings")
+            return Settings.model_validate(row.value) if row else Settings()
+
+    def save_settings(self, new: Settings) -> None:
+        profile_changed = new.profile != self.settings.profile
+        self.settings = new
+        with self.Session() as db:
+            db.merge(Setting(key="settings", value=new.model_dump()))
+            db.commit()
+        if profile_changed:
+            threading.Thread(target=self.load_models, daemon=True).start()
+
+    # -------------------------------------------------------------- models
+    @property
+    def ready(self) -> bool:
+        return bool(self.person and self.face and self.embedders)
+
+    def weights(self) -> dict[str, float]:
+        w = self.settings.recognition.fusion_lvface
+        return {e.tag: (w if e.family == "lvface" else 1.0 - w) for e in self.embedders} \
+            if len(self.embedders) > 1 else {e.tag: 1.0 for e in self.embedders}
+
+    def load_models(self) -> None:
+        """(Re)load the models for the selected profile, then bring the gallery in line."""
+        with self._model_lock:
+            wanted = self.settings.profile
+            profile = hardware.auto_profile(self.hw) if wanted == "auto" else wanted
+            files = hardware.resolve(profile, self.paths.models_dir)
+            person = face = spoof = None
+            embedders: list[Embedder] = []
+            error = ""
+            if not (files["person"] and files["face"] and files["recognizers"]):
+                error = "models_missing"
+                log.warning("models missing in %s", self.paths.models_dir)
+            else:
+                chain = hardware.provider_chain(self.hw, profile, self.paths.data_dir / "trt_cache")
+                md = self.paths.models_dir
+                try:
+                    person = PersonDetector(md / files["person"], chain)
+                    face = FaceDetector(md / files["face"], chain)
+                    embedders = [Embedder(md / r, chain) for r in files["recognizers"]]
+                    spoof = Liveness(md / files["spoof"], ["CPUExecutionProvider"]) if files["spoof"] else None
+                except Exception as exc:  # noqa: BLE001
+                    error = str(exc)[:300]
+                    person = face = spoof = None
+                    embedders = []
+                    log.exception("model load failed")
+            # Swap everything at once so the live pipeline never sees a half-loaded profile.
+            self._generation += 1
+            self.reembed_state = {"running": bool(embedders), "done": 0, "total": 0}
+            self.person, self.face, self.embedders, self.spoof = person, face, embedders, spoof
+            self.model_files, self.active_profile, self.model_error = files, profile, error
+            self.flip_tta = files["flip_tta"]
+            for w in self.workers.values():
+                w.reset_tracks()
+        self.reembed()
+
+    # ------------------------------------------------------------- gallery
+    def refresh_caches(self) -> None:
+        with self.Session() as db:
+            self.people = {p.id: rules.PersonInfo(p.id, p.full_name, p.category, p.watchlist,
+                                                  tuple(p.allowed_zones or ()), p.valid_until)
+                           for p in db.scalars(select(Person))}
+            self.zones = {z.id: rules.ZoneInfo(z.id, z.name, z.restricted, z.dwell_limit_s)
+                          for z in db.scalars(select(Zone))}
+
+    def reembed(self) -> None:
+        """Make sure every stored face has a vector from each active model.
+
+        Vectors are recomputed from the stored lossless aligned image, so switching
+        profile never requires enrolling people again. Vectors whose model is
+        unknown are deleted rather than trusted.
+        """
+        with self._reembed_lock:
+            gen, embedders = self._generation, list(self.embedders)
+            if not embedders:
+                return
+            self.reembed_state = {"running": True, "done": 0, "total": 0}
+            try:
+                with self.Session() as db:
+                    db.execute(delete(Embedding).where(Embedding.model_tag == ""))
+                    db.commit()
+                    self.gallery.clear()
+                    todo: list[tuple[int, int, bytes, list[Embedder]]] = []
+                    for s in db.scalars(select(FaceSample)):
+                        have = {e.model_tag: e for e in s.embeddings}
+                        for emb in embedders:
+                            if emb.tag in have:
+                                vec = np.frombuffer(self.vault.open(have[emb.tag].vector_enc), np.float32)
+                                self.gallery.add(emb.tag, s.id, s.person_id, vec)
+                        missing = [e for e in embedders if e.tag not in have]
+                        if missing:
+                            todo.append((s.id, s.person_id, s.image_enc, missing))
+                    self.reembed_state["total"] = len(todo)
+                    for sid, pid, enc, missing in todo:
+                        if gen != self._generation:  # the profile changed again; the newer run takes over
+                            return
+                        crop = cv2.imdecode(np.frombuffer(self.vault.open(enc), np.uint8), cv2.IMREAD_COLOR)
+                        for emb in missing:
+                            vec = emb.embed([crop], flip=True)[0][0]
+                            db.add(Embedding(sample_id=sid, model_tag=emb.tag,
+                                             vector_enc=self.vault.seal(vec.tobytes())))
+                            self.gallery.add(emb.tag, sid, pid, vec)
+                        self.reembed_state["done"] += 1
+                        db.commit()
+            finally:
+                if gen == self._generation:
+                    self.reembed_state["running"] = False
+
+    def gallery_check(self) -> list[dict]:
+        pairs = self.gallery.lookalikes(self.weights(), self.settings.recognition.lookalike_similarity)
+        return [{"a": a, "a_name": self.people[a].name if a in self.people else "?",
+                 "b": b, "b_name": self.people[b].name if b in self.people else "?",
+                 "similarity": round(s, 4)} for a, b, s in pairs[:200]]
+
+    # ------------------------------------------------------------ enrolment
+    def enroll(self, person_id: int, bgr: np.ndarray, source: str = "upload", force: bool = False) -> dict:
+        """Add one face sample. Raises ``EnrollError`` with a reason the console can explain."""
+        if not self.ready:
+            raise EnrollError("engine_not_ready")
+        cfg = self.settings.recognition
+        boxes, scores, kps = self.face(bgr, conf=self.settings.detection.face_conf, size=640)
+        if len(boxes) == 0:
+            raise EnrollError("no_face")
+        if len(boxes) > 1:
+            raise EnrollError("multiple_faces", count=int(len(boxes)))
+        aligned = vision.align(bgr, kps[0])
+        ada = next((e for e in self.embedders if e.family == "adaface"), None)
+        vecs: dict[str, np.ndarray] = {}
+        ada_norm = None
+        for emb in self.embedders:
+            v, norms = emb.embed([aligned], flip=True)
+            vecs[emb.tag] = v[0]
+            if emb is ada and norms[0] > 2:
+                ada_norm = float(norms[0])
+        q = vision.quality(aligned, boxes[0], kps[0], float(scores[0]), ada_norm)
+        if q < cfg.enroll_quality_min:
+            raise EnrollError("low_quality", quality=round(q, 3))
+        if source == "webcam" and cfg.liveness_on_enroll and self.spoof is not None:
+            live = self.spoof(bgr, boxes[0])
+            if live < cfg.liveness_min:
+                raise EnrollError("not_live", liveness=round(live, 3))
+        m = self.gallery.match(vecs, self.weights(), exclude_person=person_id)
+        if not force and m.person_id is not None and m.score >= cfg.accept_similarity:
+            raise EnrollError("duplicate", person_id=m.person_id, similarity=round(m.score, 3),
+                              name=self.people[m.person_id].name if m.person_id in self.people else "")
+        ok, png = cv2.imencode(".png", aligned)  # lossless: recomputed vectors must equal the originals
+        with self.Session() as db:
+            if db.get(Person, person_id) is None:
+                raise EnrollError("person_not_found")
+            s = FaceSample(person_id=person_id, image_enc=self.vault.seal(png.tobytes()), quality=q, source=source)
+            db.add(s)
+            db.flush()
+            for tag, v in vecs.items():
+                db.add(Embedding(sample_id=s.id, model_tag=tag, vector_enc=self.vault.seal(v.tobytes())))
+            db.commit()
+            sid = s.id
+        for tag, v in vecs.items():
+            self.gallery.add(tag, sid, person_id, v)
+        return {"sample_id": sid, "quality": round(q, 3)}
+
+    # --------------------------------------------------------------- events
+    def cooldown_ok(self, key: tuple, seconds: float) -> bool:
+        now = time.time()
+        with self._lock:
+            if now - self._cooldown.get(key, 0) < seconds:
+                return False
+            self._cooldown[key] = now
+            if len(self._cooldown) > 5000:
+                cut = now - 3600
+                self._cooldown = {k: v for k, v in self._cooldown.items() if v > cut}
+            return True
+
+    def record_event(self, kind: str, camera: "CameraWorker", track_id: int, person_id: int | None,
+                     score: float, rule: str = "", snapshot: bytes | None = None) -> None:
+        p = self.people.get(person_id) if person_id else None
+        with self.Session() as db:
+            ev = Event(kind=kind, rule=rule, camera_id=camera.id, camera_name=camera.name,
+                       zone_name=camera.zone.name, person_id=person_id, person_name=p.name if p else "",
+                       score=float(score), track_id=track_id,
+                       snapshot_enc=self.vault.seal(snapshot) if snapshot else None)
+            db.add(ev)
+            db.commit()
+            payload = event_dict(ev)
+        payload["category"] = p.category if p else ""
+        with self._lock:
+            self.event_seq += 1
+            payload["seq"] = self.event_seq
+            self.events.append(payload)
+
+    def stats(self) -> dict:
+        midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        since = utcnow() - (datetime.now() - midnight)
+        with self.Session() as db:
+            def n(kind: str) -> int:
+                return db.scalar(select(func.count()).select_from(Event).where(Event.kind == kind, Event.ts >= since)) or 0
+            return {
+                "in_view": sum(len(w.tracks_out) for w in self.workers.values()),
+                "recognized_today": n("recognized"), "unknown_today": n("unknown"), "alerts_today": n("alert"),
+                "enrolled": db.scalar(select(func.count()).select_from(Person)) or 0,
+                "cameras_online": sum(1 for w in self.workers.values() if w.status == "online"),
+                "cameras_total": db.scalar(select(func.count()).select_from(Camera)) or 0,
+            }
+
+    # -------------------------------------------------------------- cameras
+    def sync_cameras(self) -> None:
+        """Start, stop or restart workers so they mirror the cameras table."""
+        from .pipeline import CameraWorker
+
+        self.refresh_caches()
+        with self.Session() as db:
+            cams = {c.id: c for c in db.scalars(select(Camera))}
+        with self._lock:
+            for cid in list(self.workers):
+                w, c = self.workers[cid], cams.get(cid)
+                if c is None or not c.enabled or c.url != w.url:
+                    w.stop()
+                    del self.workers[cid]
+            for cid, c in cams.items():
+                zone = self.zones.get(c.zone_id) if c.zone_id else None
+                if cid in self.workers:
+                    self.workers[cid].name, self.workers[cid].zone = c.name, zone or rules.ZoneInfo()
+                elif c.enabled:
+                    self.workers[cid] = CameraWorker(self, cid, c.name, c.url, zone or rules.ZoneInfo())
+                    self.workers[cid].start()
+
+    def shutdown(self) -> None:
+        for w in self.workers.values():
+            w.stop()
+
+    def purge_events(self, days: int) -> int:
+        with self.Session() as db:
+            res = db.execute(delete(Event).where(Event.ts < utcnow() - timedelta(days=days)))
+            db.commit()
+            return res.rowcount or 0
+
+
+def event_dict(ev: Event) -> dict:
+    return {"id": ev.id, "ts": ev.ts.isoformat() + "Z", "kind": ev.kind, "rule": ev.rule,
+            "camera_id": ev.camera_id, "camera_name": ev.camera_name, "zone_name": ev.zone_name,
+            "person_id": ev.person_id, "person_name": ev.person_name, "score": round(ev.score, 4),
+            "track_id": ev.track_id, "has_snapshot": ev.snapshot_enc is not None, "ack_by": ev.ack_by}

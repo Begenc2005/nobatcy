@@ -1,0 +1,596 @@
+"""HTTP and WebSocket API. Every permission is enforced here, on the server."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, or_, select
+
+from . import __version__, mrz
+from .config import Settings
+from .core import Core, EnrollError, event_dict
+from .store import (CATEGORIES, ROLES, Audit, Camera, Event, FaceSample, Person, Session, User, Zone,
+                    hash_password, new_session, user_for_token, verify_password)
+
+RANK = {"viewer": 1, "admin": 2, "superadmin": 3}
+
+
+class SetupIn(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+    display_name: str = ""
+    site_mode: str = "hotel"
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class UserIn(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+    display_name: str = ""
+    role: str
+
+
+class UserPatch(BaseModel):
+    display_name: str | None = None
+    role: str | None = None
+    active: bool | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class PersonIn(BaseModel):
+    full_name: str = Field(min_length=1, max_length=160)
+    category: str = "guest"
+    watchlist: bool = False
+    doc_number: str = ""
+    nationality: str = ""
+    birth_date: str = ""
+    sex: str = ""
+    room: str = ""
+    notes: str = ""
+    allowed_zones: list[int] = []
+    valid_until: datetime | None = None
+
+
+class CameraIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=1)
+    enabled: bool = True
+    enrollment: bool = False
+    zone_id: int | None = None
+
+
+class ZoneIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    restricted: bool = False
+    dwell_limit_s: int = Field(0, ge=0, le=86400)
+
+
+def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
+    app = FastAPI(title="Face Recognition Engine", version=__version__, docs_url=None, redoc_url=None)
+    # Consoles run from another origin (desktop app, other PCs); auth is a bearer token, not a cookie.
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    fails: dict[str, list[float]] = {}
+
+    # ------------------------------------------------------------- helpers
+    def db_dep():
+        with core.Session() as db:
+            yield db
+
+    def current(authorization: str = Header(default=""), db=Depends(db_dep)) -> User:
+        token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
+        user = user_for_token(db, token)
+        if user is None:
+            raise HTTPException(401, "not_authenticated")
+        return user
+
+    def need(role: str):
+        def dep(user: User = Depends(current)) -> User:
+            if RANK[user.role] < RANK[role]:
+                raise HTTPException(403, "forbidden")
+            return user
+        return dep
+
+    viewer, admin, superadmin = need("viewer"), need("admin"), need("superadmin")
+
+    def audit(db, user: User, action: str, detail: str = "") -> None:
+        db.add(Audit(username=user.username, action=action, detail=detail))
+
+    def user_out(u: User) -> dict:
+        return {"id": u.id, "username": u.username, "display_name": u.display_name, "role": u.role,
+                "active": u.active, "created_at": u.created_at.isoformat() + "Z"}
+
+    def person_out(p: Person, samples: bool = False) -> dict:
+        d = {"id": p.id, "full_name": p.full_name, "category": p.category, "watchlist": p.watchlist,
+             "doc_number": p.doc_number, "nationality": p.nationality, "birth_date": p.birth_date,
+             "sex": p.sex, "room": p.room, "notes": p.notes, "allowed_zones": p.allowed_zones or [],
+             "valid_until": p.valid_until.isoformat() if p.valid_until else None,
+             "created_at": p.created_at.isoformat() + "Z"}
+        if samples:
+            d["samples"] = [{"id": s.id, "quality": round(s.quality, 3), "source": s.source,
+                             "created_at": s.created_at.isoformat() + "Z"} for s in p.samples]
+        return d
+
+    def camera_out(c: Camera) -> dict:
+        w = core.workers.get(c.id)
+        return {"id": c.id, "name": c.name, "url": c.url, "enabled": c.enabled, "enrollment": c.enrollment,
+                "zone_id": c.zone_id, "status": w.status if w else ("disabled" if not c.enabled else "offline"),
+                "fps": round(w.fps, 1) if w else 0.0, "in_view": len(w.tracks_out) if w else 0}
+
+    def decode_image(data: bytes) -> np.ndarray:
+        if len(data) > 20 * 1024 * 1024:
+            raise HTTPException(413, "image_too_large")
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise HTTPException(400, "bad_image")
+        return img
+
+    def do_enroll(db, user: User, person_id: int, img: np.ndarray, source: str, force: bool) -> dict:
+        try:
+            res = core.enroll(person_id, img, source=source, force=force)
+        except EnrollError as exc:
+            raise HTTPException(422, {"code": exc.code, **exc.extra}) from exc
+        audit(db, user, "sample.add", f"person={person_id} source={source} force={force}")
+        db.commit()
+        return res
+
+    # ---------------------------------------------------- bootstrap & auth
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "version": __version__}
+
+    @app.get("/api/bootstrap")
+    def bootstrap(db=Depends(db_dep)):
+        n = db.scalar(select(func.count()).select_from(User)) or 0
+        return {"needs_setup": n == 0, "version": __version__, "site_mode": core.settings.site_mode}
+
+    @app.post("/api/setup")
+    def setup(body: SetupIn, db=Depends(db_dep)):
+        """First run only: create the super admin account."""
+        if db.scalar(select(func.count()).select_from(User)):
+            raise HTTPException(409, "already_set_up")
+        if body.site_mode not in ("hotel", "market"):
+            raise HTTPException(422, "bad_site_mode")
+        u = User(username=body.username.strip().lower(), display_name=body.display_name or body.username,
+                 pw_hash=hash_password(body.password), role="superadmin")
+        db.add(u)
+        db.flush()
+        token = new_session(db, u.id)
+        db.commit()
+        s = core.settings.model_copy(update={"site_mode": body.site_mode})
+        core.save_settings(s)
+        return {"token": token, "user": user_out(u)}
+
+    @app.post("/api/login")
+    def login(body: LoginIn, request: Request, db=Depends(db_dep)):
+        key = f"{request.client.host if request.client else ''}|{body.username.lower()}"
+        recent = [t for t in fails.get(key, []) if time.time() - t < 60]
+        if len(recent) >= 5:
+            raise HTTPException(429, "too_many_attempts")
+        u = db.scalar(select(User).where(User.username == body.username.strip().lower()))
+        if u is None or not u.active or not verify_password(body.password, u.pw_hash):
+            fails[key] = recent + [time.time()]
+            raise HTTPException(401, "bad_credentials")
+        fails.pop(key, None)
+        token = new_session(db, u.id)
+        audit(db, u, "login")
+        db.commit()
+        return {"token": token, "user": user_out(u)}
+
+    @app.post("/api/logout")
+    def logout(authorization: str = Header(default=""), user: User = Depends(viewer), db=Depends(db_dep)):
+        db.execute(delete(Session).where(Session.token_hash == hashlib.sha256(authorization[7:].encode()).hexdigest()))
+        db.commit()
+        return {"ok": True}
+
+    @app.get("/api/me")
+    def me(user: User = Depends(viewer)):
+        return user_out(user)
+
+    # ------------------------------------------------ accounts (rank 1 only)
+    @app.get("/api/users")
+    def users(user: User = Depends(superadmin), db=Depends(db_dep)):
+        return [user_out(u) for u in db.scalars(select(User).order_by(User.id))]
+
+    @app.post("/api/users")
+    def user_create(body: UserIn, user: User = Depends(superadmin), db=Depends(db_dep)):
+        if body.role not in ROLES:
+            raise HTTPException(422, "bad_role")
+        name = body.username.strip().lower()
+        if db.scalar(select(User).where(User.username == name)):
+            raise HTTPException(409, "username_taken")
+        u = User(username=name, display_name=body.display_name or name, pw_hash=hash_password(body.password),
+                 role=body.role)
+        db.add(u)
+        audit(db, user, "user.create", f"{name} role={body.role}")
+        db.commit()
+        return user_out(u)
+
+    @app.patch("/api/users/{uid}")
+    def user_patch(uid: int, body: UserPatch, user: User = Depends(superadmin), db=Depends(db_dep)):
+        u = db.get(User, uid)
+        if u is None:
+            raise HTTPException(404, "not_found")
+        demoting = (body.role is not None and body.role != "superadmin") or body.active is False
+        if u.role == "superadmin" and demoting:
+            others = db.scalar(select(func.count()).select_from(User).where(
+                User.role == "superadmin", User.active.is_(True), User.id != u.id))
+            if not others:
+                raise HTTPException(409, "last_superadmin")
+        if body.role is not None:
+            if body.role not in ROLES:
+                raise HTTPException(422, "bad_role")
+            u.role = body.role
+        if body.display_name is not None:
+            u.display_name = body.display_name
+        if body.active is not None:
+            u.active = body.active
+        if body.password:
+            u.pw_hash = hash_password(body.password)
+        if body.password or body.active is False:
+            db.execute(delete(Session).where(Session.user_id == u.id))
+        audit(db, user, "user.update", u.username)
+        db.commit()
+        return user_out(u)
+
+    @app.delete("/api/users/{uid}")
+    def user_delete(uid: int, user: User = Depends(superadmin), db=Depends(db_dep)):
+        u = db.get(User, uid)
+        if u is None:
+            raise HTTPException(404, "not_found")
+        if u.id == user.id:
+            raise HTTPException(409, "cannot_delete_self")
+        db.execute(delete(Session).where(Session.user_id == u.id))
+        db.delete(u)
+        audit(db, user, "user.delete", u.username)
+        db.commit()
+        return {"ok": True}
+
+    # --------------------------------------------------------------- people
+    @app.get("/api/persons")
+    def persons(q: str = "", category: str = "", limit: int = 200, offset: int = 0,
+                user: User = Depends(viewer), db=Depends(db_dep)):
+        stmt = select(Person)
+        if q:
+            like = f"%{q.strip()}%"
+            stmt = stmt.where(or_(Person.full_name.ilike(like), Person.doc_number.ilike(like), Person.room.ilike(like)))
+        if category:
+            stmt = stmt.where(Person.category == category)
+        total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        rows = db.scalars(stmt.order_by(Person.full_name).limit(min(limit, 500)).offset(offset)).all()
+        counts = dict(db.execute(select(FaceSample.person_id, func.count()).group_by(FaceSample.person_id)).all())
+        first = dict(db.execute(select(FaceSample.person_id, func.min(FaceSample.id)).group_by(FaceSample.person_id)).all())
+        return {"total": total, "items": [{**person_out(p), "sample_count": counts.get(p.id, 0),
+                                           "face_sample_id": first.get(p.id)} for p in rows]}
+
+    @app.post("/api/persons")
+    def person_create(body: PersonIn, user: User = Depends(admin), db=Depends(db_dep)):
+        if body.category not in CATEGORIES:
+            raise HTTPException(422, "bad_category")
+        p = Person(**body.model_dump(), created_by=user.id)
+        db.add(p)
+        audit(db, user, "person.create", body.full_name)
+        db.commit()
+        core.refresh_caches()
+        return person_out(p, samples=True)
+
+    @app.get("/api/persons/{pid}")
+    def person_get(pid: int, user: User = Depends(viewer), db=Depends(db_dep)):
+        p = db.get(Person, pid)
+        if p is None:
+            raise HTTPException(404, "not_found")
+        return person_out(p, samples=True)
+
+    @app.patch("/api/persons/{pid}")
+    def person_patch(pid: int, body: PersonIn, user: User = Depends(admin), db=Depends(db_dep)):
+        p = db.get(Person, pid)
+        if p is None:
+            raise HTTPException(404, "not_found")
+        if body.category not in CATEGORIES:
+            raise HTTPException(422, "bad_category")
+        for k, v in body.model_dump().items():
+            setattr(p, k, v)
+        audit(db, user, "person.update", p.full_name)
+        db.commit()
+        core.refresh_caches()
+        return person_out(p, samples=True)
+
+    @app.delete("/api/persons/{pid}")
+    def person_delete(pid: int, user: User = Depends(admin), db=Depends(db_dep)):
+        p = db.get(Person, pid)
+        if p is None:
+            raise HTTPException(404, "not_found")
+        audit(db, user, "person.delete", p.full_name)
+        db.delete(p)
+        db.commit()
+        core.gallery.remove_person(pid)
+        core.refresh_caches()
+        return {"ok": True}
+
+    @app.post("/api/persons/{pid}/samples")
+    async def sample_add(pid: int, file: UploadFile = File(...), source: str = Form("upload"),
+                         force: bool = Form(False), user: User = Depends(admin), db=Depends(db_dep)):
+        img = decode_image(await file.read())
+        src = source if source in ("webcam", "upload", "passport") else "upload"
+        return await asyncio.to_thread(do_enroll, db, user, pid, img, src, force)
+
+    @app.post("/api/persons/{pid}/samples/from-camera")
+    def sample_from_camera(pid: int, camera_id: int, force: bool = False,
+                           user: User = Depends(admin), db=Depends(db_dep)):
+        w = core.workers.get(camera_id)
+        frame = w.raw_frame() if w else None
+        if frame is None:
+            raise HTTPException(409, "camera_offline")
+        return do_enroll(db, user, pid, frame, "camera", force)
+
+    @app.delete("/api/samples/{sid}")
+    def sample_delete(sid: int, user: User = Depends(admin), db=Depends(db_dep)):
+        s = db.get(FaceSample, sid)
+        if s is None:
+            raise HTTPException(404, "not_found")
+        audit(db, user, "sample.delete", f"person={s.person_id}")
+        db.delete(s)
+        db.commit()
+        core.gallery.remove_sample(sid)
+        return {"ok": True}
+
+    @app.get("/api/samples/{sid}/image")
+    def sample_image(sid: int, user: User = Depends(viewer), db=Depends(db_dep)):
+        s = db.get(FaceSample, sid)
+        if s is None:
+            raise HTTPException(404, "not_found")
+        return Response(core.vault.open(s.image_enc), media_type="image/png",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/mrz/parse")
+    def mrz_parse(body: dict, user: User = Depends(admin)):
+        return mrz.parse(str(body.get("text", ""))[:2000])
+
+    # -------------------------------------------------------- cameras, zones
+    @app.get("/api/cameras")
+    def cameras(user: User = Depends(viewer), db=Depends(db_dep)):
+        rows = db.scalars(select(Camera).order_by(Camera.id)).all()
+        out = [camera_out(c) for c in rows]
+        if RANK[user.role] < RANK["admin"]:
+            for c in out:
+                c["url"] = ""  # stream addresses can contain camera passwords
+        return out
+
+    @app.post("/api/cameras")
+    def camera_create(body: CameraIn, user: User = Depends(admin), db=Depends(db_dep)):
+        c = Camera(**body.model_dump())
+        db.add(c)
+        audit(db, user, "camera.create", body.name)
+        db.commit()
+        core.sync_cameras()
+        return camera_out(c)
+
+    @app.patch("/api/cameras/{cid}")
+    def camera_patch(cid: int, body: CameraIn, user: User = Depends(admin), db=Depends(db_dep)):
+        c = db.get(Camera, cid)
+        if c is None:
+            raise HTTPException(404, "not_found")
+        for k, v in body.model_dump().items():
+            setattr(c, k, v)
+        audit(db, user, "camera.update", c.name)
+        db.commit()
+        core.sync_cameras()
+        return camera_out(c)
+
+    @app.delete("/api/cameras/{cid}")
+    def camera_delete(cid: int, user: User = Depends(admin), db=Depends(db_dep)):
+        c = db.get(Camera, cid)
+        if c is None:
+            raise HTTPException(404, "not_found")
+        audit(db, user, "camera.delete", c.name)
+        db.delete(c)
+        db.commit()
+        core.sync_cameras()
+        return {"ok": True}
+
+    @app.post("/api/cameras/test")
+    def camera_test(body: dict, user: User = Depends(admin)):
+        from .pipeline import open_capture
+
+        cap = open_capture(str(body.get("url", "")))
+        try:
+            ok, frame = cap.read() if cap.isOpened() else (False, None)
+            return {"ok": bool(ok), "width": int(frame.shape[1]) if ok else 0, "height": int(frame.shape[0]) if ok else 0}
+        finally:
+            cap.release()
+
+    @app.get("/api/cameras/{cid}/snapshot.jpg")
+    def camera_snapshot(cid: int, user: User = Depends(viewer)):
+        w = core.workers.get(cid)
+        frame = w.raw_frame() if w else None
+        if frame is None:
+            raise HTTPException(409, "camera_offline")
+        return Response(cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes(), media_type="image/jpeg")
+
+    @app.get("/api/zones")
+    def zones(user: User = Depends(viewer), db=Depends(db_dep)):
+        return [{"id": z.id, "name": z.name, "restricted": z.restricted, "dwell_limit_s": z.dwell_limit_s}
+                for z in db.scalars(select(Zone).order_by(Zone.id))]
+
+    @app.post("/api/zones")
+    def zone_create(body: ZoneIn, user: User = Depends(admin), db=Depends(db_dep)):
+        z = Zone(**body.model_dump())
+        db.add(z)
+        audit(db, user, "zone.create", body.name)
+        db.commit()
+        core.sync_cameras()
+        return {"id": z.id, **body.model_dump()}
+
+    @app.patch("/api/zones/{zid}")
+    def zone_patch(zid: int, body: ZoneIn, user: User = Depends(admin), db=Depends(db_dep)):
+        z = db.get(Zone, zid)
+        if z is None:
+            raise HTTPException(404, "not_found")
+        for k, v in body.model_dump().items():
+            setattr(z, k, v)
+        audit(db, user, "zone.update", z.name)
+        db.commit()
+        core.sync_cameras()
+        return {"id": z.id, **body.model_dump()}
+
+    @app.delete("/api/zones/{zid}")
+    def zone_delete(zid: int, user: User = Depends(admin), db=Depends(db_dep)):
+        z = db.get(Zone, zid)
+        if z is None:
+            raise HTTPException(404, "not_found")
+        audit(db, user, "zone.delete", z.name)
+        db.delete(z)
+        db.commit()
+        core.sync_cameras()
+        return {"ok": True}
+
+    # --------------------------------------------------------------- events
+    @app.get("/api/events")
+    def events(kind: str = "", person_id: int | None = None, camera_id: int | None = None,
+               before: int | None = None, limit: int = 100, user: User = Depends(viewer), db=Depends(db_dep)):
+        stmt = select(Event)
+        if kind:
+            stmt = stmt.where(Event.kind == kind)
+        if person_id:
+            stmt = stmt.where(Event.person_id == person_id)
+        if camera_id:
+            stmt = stmt.where(Event.camera_id == camera_id)
+        if before:
+            stmt = stmt.where(Event.id < before)
+        return [event_dict(e) for e in db.scalars(stmt.order_by(Event.id.desc()).limit(min(limit, 500)))]
+
+    @app.get("/api/events/{eid}/snapshot.jpg")
+    def event_snapshot(eid: int, user: User = Depends(viewer), db=Depends(db_dep)):
+        e = db.get(Event, eid)
+        if e is None or e.snapshot_enc is None:
+            raise HTTPException(404, "not_found")
+        return Response(core.vault.open(e.snapshot_enc), media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/events/{eid}/ack")
+    def event_ack(eid: int, user: User = Depends(admin), db=Depends(db_dep)):
+        e = db.get(Event, eid)
+        if e is None:
+            raise HTTPException(404, "not_found")
+        e.ack_by = user.username
+        db.commit()
+        return event_dict(e)
+
+    @app.get("/api/stats")
+    def stats(user: User = Depends(viewer)):
+        return core.stats()
+
+    # ------------------------------------------------------ settings, engine
+    @app.get("/api/settings")
+    def settings_get(user: User = Depends(viewer)):
+        return core.settings.model_dump()
+
+    @app.put("/api/settings")
+    def settings_put(body: Settings, user: User = Depends(admin), db=Depends(db_dep)):
+        core.save_settings(body)
+        audit(db, user, "settings.update")
+        db.commit()
+        return core.settings.model_dump()
+
+    @app.get("/api/engine")
+    def engine(user: User = Depends(viewer)):
+        def prov(m):
+            return m.sess.get_providers()[0].replace("ExecutionProvider", "") if m else ""
+        return {
+            "version": __version__, "hardware": core.hw.to_dict(), "profile": core.settings.profile,
+            "active_profile": core.active_profile, "ready": core.ready, "error": core.model_error,
+            "models": {
+                "person": {"file": core.model_files.get("person"), "provider": prov(core.person)},
+                "face": {"file": core.model_files.get("face"), "provider": prov(core.face)},
+                "recognizers": [{"tag": e.tag, "provider": prov(e)} for e in core.embedders],
+                "liveness": bool(core.spoof), "flip_tta": core.flip_tta,
+            },
+            "reembed": core.reembed_state,
+            "cameras": [{"id": w.id, "name": w.name, "status": w.status, "fps": round(w.fps, 1)}
+                        for w in core.workers.values()],
+        }
+
+    @app.get("/api/engine/gallery-check")
+    def gallery_check(user: User = Depends(admin)):
+        return core.gallery_check()
+
+    # ----------------------------------------------------------- websockets
+    async def ws_auth(ws: WebSocket) -> User | None:
+        await ws.accept()
+        try:
+            first = await asyncio.wait_for(ws.receive_json(), timeout=10)
+        except Exception:  # noqa: BLE001
+            await ws.close(4401)
+            return None
+        with core.Session() as db:
+            user = user_for_token(db, str(first.get("token", "")))
+        if user is None:
+            await ws.close(4401)
+        return user
+
+    @app.websocket("/api/ws/live/{cid}")
+    async def ws_live(ws: WebSocket, cid: int):
+        if await ws_auth(ws) is None:
+            return
+        worker, last = None, -1
+        try:
+            while True:
+                w = core.workers.get(cid)
+                if w is not worker:
+                    if worker:
+                        worker.viewers -= 1
+                    worker, last = w, -1
+                    if worker:
+                        worker.viewers += 1
+                if worker is None:
+                    await ws.send_bytes(b"\x00\x00\x00\x14" + b'{"status":"offline"}')
+                    await asyncio.sleep(1.0)
+                elif worker.seq != last:
+                    last = worker.seq
+                    await ws.send_bytes(worker.packet())
+                    await asyncio.sleep(0.03)
+                else:
+                    await asyncio.sleep(0.02)
+        except Exception:  # noqa: BLE001 - client went away
+            pass
+        finally:
+            if worker:
+                worker.viewers -= 1
+
+    @app.websocket("/api/ws/events")
+    async def ws_events(ws: WebSocket):
+        if await ws_auth(ws) is None:
+            return
+        last, tick = core.event_seq, 0.0
+        try:
+            while True:
+                fresh = [e for e in list(core.events) if e["seq"] > last]
+                for e in fresh:
+                    last = e["seq"]
+                    await ws.send_json({"type": "event", "event": e})
+                if time.time() - tick > 2.0:
+                    tick = time.time()
+                    stats = await asyncio.to_thread(core.stats)
+                    await ws.send_json({"type": "stats", "stats": stats, "reembed": core.reembed_state})
+                await asyncio.sleep(0.25)
+        except Exception:  # noqa: BLE001
+            pass
+
+    ui = ui_dir or (Path(os.environ["FR_UI_DIR"]) if os.environ.get("FR_UI_DIR") else None)
+    if ui and ui.is_dir():
+        app.mount("/", StaticFiles(directory=str(ui), html=True), name="ui")
+    return app

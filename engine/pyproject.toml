@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fr-engine"
+version = "0.1.0"
+description = "Person detection, tracking and face recognition engine for hotels and markets"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26",
+  "opencv-python-headless>=4.9",
+  "scipy>=1.11",
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+  "python-multipart>=0.0.9",
+  "pydantic>=2.6",
+  "sqlalchemy>=2.0",
+  "cryptography>=42",
+]
+
+[project.optional-dependencies]
+# Install exactly one ONNX Runtime build.
+cpu = ["onnxruntime>=1.20"]
+directml = ["onnxruntime-directml>=1.20"]   # Windows: AMD, Intel and NVIDIA through DirectX 12
+nvidia = ["onnxruntime-gpu>=1.20"]          # CUDA and TensorRT (FP16)
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+fr-engine = "fr_engine.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["fr_engine*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
