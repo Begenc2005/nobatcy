@@ -34,3 +34,4 @@ include = ["fr_engine*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
