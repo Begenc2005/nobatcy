@@ -103,15 +103,25 @@ jobs:
           $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -PassThru
           if (-not $p.WaitForExit(240000)) { Get-Content install.log -Tail 60; Write-Host "setup did not finish"; exit 1 }
           Write-Host "setup exit code $($p.ExitCode)"
-          $ok = $false
-          for ($i = 0; $i -lt 40; $i++) {
-            Start-Sleep 2
-            try { if ((Invoke-RestMethod http://127.0.0.1:8750/api/health).ok) { $ok = $true; break } } catch {}
+          function Wait-Engine {
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep 2
+              try { if ((Invoke-RestMethod http://127.0.0.1:8750/api/health).ok) { return $true } } catch {}
+            }
+            return $false
           }
-          Get-ScheduledTask -TaskName FaceRecognitionEngine | Format-List TaskName, State
-          Test-Path "$env:ProgramFiles\Face Recognition\console\face-recognition-console.exe"
-          if (-not $ok) { Get-Content install.log -Tail 60; exit 1 }
-          Write-Host "installed engine answers on port 8750"
+          $app = "$env:ProgramFiles\Face Recognition"
+          $single = Wait-Engine
+          $run = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run").FaceRecognitionEngine
+          Write-Host "single: engine answers=$single, console installed=$(Test-Path "$app\console\face-recognition-console.exe"), autostart=$run"
+          # Server mode: the same script the installer runs, with the engine as a startup task.
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$app\service.ps1" -Action install -Mode server -Exe "$app\engine\fr-engine.exe"
+          $server = Wait-Engine
+          $task = Get-ScheduledTask -TaskName FaceRecognitionEngine -ErrorAction SilentlyContinue
+          Write-Host "server: engine answers=$server, task state=$($task.State)"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$app\service.ps1" -Action remove
+          Get-Content "$env:ProgramData\FaceRecognition\service.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
+          if (-not ($single -and $run -and $server -and $task)) { Get-Content install.log -Tail 40; exit 1 }
 
       - uses: actions/upload-artifact@v4
         with:
