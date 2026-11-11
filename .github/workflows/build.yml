@@ -124,6 +124,7 @@ jobs:
           if (-not ($single -and $run -and $server -and $task)) { Get-Content install.log -Tail 40; exit 1 }
 
       - uses: actions/upload-artifact@v4
+        continue-on-error: true   # the account's artifact storage may be full; the release below is what matters
         with:
           name: FaceRecognition-Setup-${{ env.FR_VERSION }}
           path: dist-installer/*.exe
