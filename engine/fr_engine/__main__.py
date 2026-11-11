@@ -54,6 +54,9 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["FR_MODELS_DIR"] = args.models
     paths = Paths.from_env()
     paths.ensure()
+    if sys.stdout is None or sys.stderr is None:  # windowed build on Windows: keep a log file instead
+        log = open(paths.data_dir / "engine.log", "a", buffering=1, encoding="utf-8")
+        sys.stdout = sys.stderr = log
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     if args.cmd == "hardware":
@@ -97,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "ui"
         ui = bundled if bundled.is_dir() else None
     try:
-        uvicorn.run(create_app(core, ui), host=args.host, port=args.port, log_level="info")
+        uvicorn.run(create_app(core, ui), host=args.host, port=args.port, log_level="info", use_colors=False)
     finally:
         core.shutdown()
     return 0

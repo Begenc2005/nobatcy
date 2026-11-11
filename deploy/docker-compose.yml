@@ -1,0 +1,16 @@
+# Linux server. Put the unpacked models (person/, face/, rec/, spoof/) in ./models first.
+services:
+  engine:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile        # use deploy/Dockerfile.nvidia for an NVIDIA card
+    restart: unless-stopped
+    ports: ["8750:8750"]
+    volumes:
+      - ./data:/data
+      - ./models:/models
+    # For NVIDIA, also uncomment:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]

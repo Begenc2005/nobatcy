@@ -1,0 +1,117 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Engine tests
+        run: |
+          pip install -e "engine[cpu,dev]"
+          pytest engine
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: console/package-lock.json }
+      - name: Console build
+        working-directory: console
+        run: |
+          npm ci
+          npm run build
+
+  windows-setup:
+    # Windows minutes are expensive on private repositories: build the installer for tags and manual runs only.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: windows-latest
+    env:
+      FR_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '0.1.0-dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version without the leading v
+        shell: pwsh
+        run: echo "FR_VERSION=$($env:FR_VERSION.TrimStart('v'))" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: console/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: console/src-tauri }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+
+      - name: Build the console (desktop app)
+        working-directory: console
+        run: |
+          npm ci
+          npx tauri build --no-bundle
+
+      - name: Build the engine (DirectML + CPU)
+        shell: pwsh
+        run: |
+          pip install "./engine[directml]" pyinstaller
+          pyinstaller --noconfirm --clean --name fr-engine --noconsole --onedir --distpath dist `
+            --icon console/src-tauri/icons/icon.ico `
+            --collect-all onnxruntime --collect-submodules uvicorn --collect-submodules websockets `
+            --collect-submodules fr_engine --add-data "console/dist;ui" engine/run_engine.py
+
+      - name: Smoke test the packaged engine
+        shell: pwsh
+        run: |
+          $env:FR_DATA_DIR = "$PWD\smoke-data"
+          $p = Start-Process dist\fr-engine\fr-engine.exe -ArgumentList "serve", "--port", "8751" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep 2
+            try { if ((Invoke-RestMethod http://127.0.0.1:8751/api/health).ok) { $ok = $true; break } } catch {}
+          }
+          if ($ok) {
+            $ui = (Invoke-WebRequest http://127.0.0.1:8751/ -UseBasicParsing).StatusCode
+            $hw = Invoke-RestMethod http://127.0.0.1:8751/api/bootstrap
+            Write-Host "health ok, console page $ui, needs_setup $($hw.needs_setup)"
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (Test-Path smoke-data\engine.log) { Get-Content smoke-data\engine.log -Tail 30 }
+          if (-not $ok) { exit 1 }
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\setup.iss
+          Get-ChildItem dist-installer
+
+      - name: Smoke test the installer (Single PC)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-installer\*.exe)[0].FullName
+          Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -Wait
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep 2
+            try { if ((Invoke-RestMethod http://127.0.0.1:8750/api/health).ok) { $ok = $true; break } } catch {}
+          }
+          Get-ScheduledTask -TaskName FaceRecognitionEngine | Format-List TaskName, State
+          Test-Path "$env:ProgramFiles\Face Recognition\console\face-recognition-console.exe"
+          if (-not $ok) { Get-Content install.log -Tail 60; exit 1 }
+          Write-Host "installed engine answers on port 8750"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FaceRecognition-Setup-${{ env.FR_VERSION }}
+          path: dist-installer/*.exe
+
+      - name: Publish to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-installer/*.exe
+          generate_release_notes: true

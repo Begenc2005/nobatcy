@@ -1,0 +1,193 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, imageUrl, socket, type Camera, type Ev, type Person, type Stats, type Track } from "../api";
+import { Icon, initials, SecureImg, timeOf, useApp } from "../ui";
+
+interface Meta { status: string; fps: number; tracks: Track[]; w: number; h: number }
+
+/** One camera: the video frame with the people boxes drawn over it. */
+function Stage({ camera }: { camera: Camera }) {
+  const { t } = useApp();
+  const img = useRef<HTMLImageElement>(null);
+  const lastUrl = useRef<string | null>(null);
+  const [meta, setMeta] = useState<Meta>({ status: "connecting", fps: 0, tracks: [], w: 16, h: 9 });
+  const [hasFrame, setHasFrame] = useState(false);
+
+  useEffect(() => {
+    setHasFrame(false);
+    setMeta({ status: "connecting", fps: 0, tracks: [], w: 16, h: 9 });
+    const stop = socket(`/api/ws/live/${camera.id}`, (m) => {
+      const buf = m.data as ArrayBuffer;
+      const n = new DataView(buf).getUint32(0);
+      const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n)));
+      setMeta({ status: head.status, fps: head.fps ?? 0, tracks: head.tracks ?? [], w: head.w || 16, h: head.h || 9 });
+      if (buf.byteLength > 4 + n && img.current) {
+        const url = URL.createObjectURL(new Blob([new Uint8Array(buf, 4 + n)], { type: "image/jpeg" }));
+        img.current.src = url;
+        if (lastUrl.current) URL.revokeObjectURL(lastUrl.current);
+        lastUrl.current = url;
+        setHasFrame(true);
+      }
+    });
+    return () => { stop(); if (lastUrl.current) URL.revokeObjectURL(lastUrl.current); lastUrl.current = null; };
+  }, [camera.id]);
+
+  const live = meta.status === "online";
+  return (
+    <section className="stage pop" aria-label={camera.name}>
+      <div className="frame" style={{ aspectRatio: `${meta.w} / ${meta.h}`, width: `min(100%, calc(min(72vh, 760px) * ${(meta.w / meta.h).toFixed(4)}))` }}>
+        <img ref={img} className="video" alt="" style={{ visibility: hasFrame ? "visible" : "hidden" }} />
+        {hasFrame && meta.tracks.map((k) => {
+          const alert = k.alerts.length > 0;
+          const cls = alert ? "alert" : k.state;
+          return (
+            <div key={k.id} className={`box ${cls}`} style={{
+              left: `${k.box[0] * 100}%`, top: `${k.box[1] * 100}%`,
+              width: `${(k.box[2] - k.box[0]) * 100}%`, height: `${(k.box[3] - k.box[1]) * 100}%`,
+            }}>
+              {(k.state !== "analyzing" || alert) && (
+                <span className={`label${k.box[1] < 0.09 ? " inside" : ""}`}>
+                  <span>{k.state === "recognized" ? <>{k.name} <b>{Math.round(k.score * 100)}%</b></> : t(k.state === "unknown" ? "live.unknown_person" : "live.analyzing")}</span>
+                  {alert && <small>{t(`rule.${k.alerts[0]}`)}</small>}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="tag row" style={{ left: 16, top: 16 }}>
+        <span className={`dot ${live ? "on" : meta.status === "connecting" ? "wait" : "off"}`} />{camera.name}
+      </div>
+      <div className="tag mono" style={{ right: 16, top: 16, fontSize: 12, fontWeight: 500 }}>
+        {live ? `${meta.fps.toFixed(1)} fps · ${meta.tracks.length}` : t(meta.status === "connecting" ? "live.connecting" : "live.offline")}
+      </div>
+    </section>
+  );
+}
+
+function Thumb({ camera, active, onPick }: { camera: Camera; active: boolean; onPick: () => void }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let made = "";
+    let alive = true;
+    const load = () => imageUrl(`/api/cameras/${camera.id}/snapshot.jpg`).then((u) => {
+      if (!alive) return URL.revokeObjectURL(u);
+      if (made) URL.revokeObjectURL(made);
+      made = u; setUrl(u);
+    }).catch(() => undefined);
+    load();
+    const timer = setInterval(load, 6000);
+    return () => { alive = false; clearInterval(timer); if (made) URL.revokeObjectURL(made); };
+  }, [camera.id]);
+  return (
+    <button className="thumb" aria-pressed={active} onClick={onPick} style={url ? { backgroundImage: `url(${url})` } : undefined}>
+      <span className="tag"><span className={`dot ${camera.status === "online" ? "on" : "off"}`} />{camera.name}</span>
+    </button>
+  );
+}
+
+export default function Live({ stats, events }: { stats: Stats | null; events: Ev[] }) {
+  const { t, lang, can, go } = useApp();
+  const [cameras, setCameras] = useState<Camera[] | null>(null);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [person, setPerson] = useState<Person | null>(null);
+
+  useEffect(() => {
+    const load = () => api<Camera[]>("/api/cameras").then((c) => {
+      const on = c.filter((x) => x.enabled);
+      setCameras(on);
+      setSelected((s) => (s && on.some((x) => x.id === s) ? s : on[0]?.id ?? null));
+    }).catch(() => setCameras([]));
+    load();
+    const timer = setInterval(load, 8000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const last = useMemo(() => events.find((e) => e.kind === "recognized" && e.person_id), [events]);
+  useEffect(() => {
+    if (!last?.person_id) return setPerson(null);
+    api<Person>(`/api/persons/${last.person_id}`).then(setPerson).catch(() => setPerson(null));
+  }, [last?.person_id]);
+
+  const cam = cameras?.find((c) => c.id === selected) ?? null;
+  const pct = last ? Math.round(last.score * 100) : 0;
+
+  return (
+    <>
+      <div className="bento">
+        {cam ? <Stage key={cam.id} camera={cam} /> : (
+          <section className="stage pop"><p className="empty" style={{ color: "#c8d2da" }}>{cameras === null ? t("loading") : t("live.no_cameras")}</p></section>
+        )}
+
+        <section className="glass panel pop col" style={{ flex: "1 1 340px", minWidth: 0, gap: 18 }} aria-label={t("live.last")}>
+          <div className="row between">
+            <h2 className="small mute" style={{ fontWeight: 600 }}>{t("live.last")}</h2>
+            {last && <span className="chip">{t("live.match")}</span>}
+          </div>
+          {!last ? <p className="empty">{t("live.nothing_yet")}</p> : (
+            <>
+              <div className="row" style={{ gap: 16 }} key={last.id}>
+                <SecureImg className="avatar big pop" alt={last.person_name}
+                  path={person?.samples?.[0] ? `/api/samples/${person.samples[0].id}/image` : null} fallback={initials(last.person_name)} />
+                <div className="col grow" style={{ gap: 4 }}>
+                  <h1 style={{ fontSize: 26 }}>{last.person_name}</h1>
+                  <span className="small mute">{t(`cat.${last.category || person?.category || "guest"}`)}{person?.room ? ` · ${t("people.room")} ${person.room}` : ""}</span>
+                </div>
+              </div>
+              <div className="col" style={{ gap: 8 }}>
+                <div className="row between"><span className="small mute">{t("live.confidence")}</span><span className="mono" style={{ fontSize: 20 }}>{pct}%</span></div>
+                <div className="meter" role="img" aria-label={`${pct}%`}><i style={{ width: `${pct}%` }} /></div>
+              </div>
+              <dl className="kv">
+                <dt>{t("live.camera")}</dt><dd>{last.camera_name}{last.zone_name ? ` · ${last.zone_name}` : ""}</dd>
+                <dt>{t("live.seen_at")}</dt><dd className="mono">{timeOf(last.ts, lang)}</dd>
+              </dl>
+              <button className="btn primary" onClick={() => go("people", { open: last.person_id })}>{t("live.open_profile")}</button>
+            </>
+          )}
+          {events.length > 0 && (
+            <ul className="recent" style={{ marginTop: "auto" }}>
+              {events.slice(0, 5).map((e) => (
+                <li key={e.id}>
+                  <span className={`dot ${e.kind === "recognized" ? "on" : e.kind === "alert" ? "off" : "wait"}`} />
+                  <span className="grow ellipsis"><b>{e.person_name || t("live.unknown_person")}</b>{e.kind === "alert" ? ` · ${t(`rule.${e.rule}`)}` : ""}</span>
+                  <span className="mono tiny mute">{timeOf(e.ts, lang)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <div className="bento stagger">
+        {cameras?.filter((c) => c.id !== selected).slice(0, 4).map((c) => (
+          <Thumb key={c.id} camera={c} active={false} onPick={() => setSelected(c.id)} />
+        ))}
+
+        {can("admin") && (
+          <section className="glass panel col" style={{ flex: "2 1 380px", minWidth: 0, justifyContent: "space-between" }} aria-label={t("live.enroll_title")}>
+            <div className="col" style={{ gap: 2 }}>
+              <h2 style={{ fontSize: 17 }}>{t("live.enroll_title")}</h2>
+              <p className="small mute">{t("live.enroll_hint")}</p>
+            </div>
+            <div className="row wrap">
+              {(["webcam", "upload", "passport"] as const).map((how) => (
+                <button key={how} className="btn tall" onClick={() => go("people", { create: how })}>
+                  <Icon name={how} size={22} />{t(`live.${how}`)}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section className="glass panel col" style={{ flex: "1 1 240px", minWidth: 0 }} aria-label={t("live.today")}>
+          <h2 className="small mute" style={{ fontWeight: 600 }}>{t("live.today")}</h2>
+          <div className="stat"><span>{t("live.in_view")}</span><b>{stats?.in_view ?? "–"}</b></div>
+          <div className="stat"><span>{t("live.recognized")}</span><b>{stats?.recognized_today ?? "–"}</b></div>
+          <div className="stat"><span>{t("live.unknown")}</span><b style={{ color: "var(--signal)" }}>{stats?.unknown_today ?? "–"}</b></div>
+          <div className="stat"><span>{t("live.alerts")}</span><b style={{ color: "var(--danger)" }}>{stats?.alerts_today ?? "–"}</b></div>
+          <div className="stat"><span>{t("live.cameras_online")}</span><b>{stats ? `${stats.cameras_online}/${stats.cameras_total}` : "–"}</b></div>
+        </section>
+      </div>
+    </>
+  );
+}

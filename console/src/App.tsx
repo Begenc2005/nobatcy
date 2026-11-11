@@ -1,0 +1,147 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError, getToken, pref, setToken, socket, type Ev, type Role, type Settings, type Stats, type User } from "./api";
+import { LANG_NAMES, LANGS, translate, type Lang } from "./i18n";
+import Accounts from "./pages/Accounts";
+import Auth from "./pages/Auth";
+import Cameras from "./pages/Cameras";
+import Events from "./pages/Events";
+import Live from "./pages/Live";
+import People from "./pages/People";
+import SettingsPage from "./pages/SettingsPage";
+import { AppCtx, beep, Icon, Seg, type Ctx } from "./ui";
+
+const RANK: Record<Role, number> = { viewer: 1, admin: 2, superadmin: 3 };
+type Toast = { id: number; text: string; kind: "info" | "alert" };
+
+export default function App() {
+  const [lang, setLangState] = useState<Lang>(() => (LANGS.includes(pref.get("fr.lang") as Lang) ? (pref.get("fr.lang") as Lang) : "en"));
+  const [theme, setThemeState] = useState<string>(() => pref.get("fr.theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  const [user, setUser] = useState<User | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [page, setPage] = useState("live");
+  const [pageArg, setPageArg] = useState<unknown>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [lastEvents, setLastEvents] = useState<Ev[]>([]);
+  const [menu, setMenu] = useState<"" | "lang" | "user">("");
+  const settingsRef = useRef<Settings | null>(null);
+  settingsRef.current = settings;
+
+  useEffect(() => { document.documentElement.dataset.theme = theme; pref.set("fr.theme", theme); }, [theme]);
+  useEffect(() => { document.documentElement.lang = lang; pref.set("fr.lang", lang); }, [lang]);
+
+  const t = useCallback((key: string, vars?: Record<string, string | number>) => translate(lang, key, vars), [lang]);
+  const toast = useCallback((text: string, kind: "info" | "alert" = "info") => {
+    const id = Date.now() + Math.random();
+    setToasts((x) => [...x.slice(-3), { id, text, kind }]);
+    setTimeout(() => setToasts((x) => x.filter((y) => y.id !== id)), kind === "alert" ? 9000 : 4000);
+  }, []);
+  const reloadSettings = useCallback(() => { api<Settings>("/api/settings").then(setSettings).catch(() => undefined); }, []);
+
+  // Restore the session on start.
+  useEffect(() => {
+    if (!getToken()) { setChecked(true); return; }
+    api<User>("/api/me").then(setUser).catch((e) => { if (e instanceof ApiError && e.status === 401) setToken(null); }).finally(() => setChecked(true));
+  }, []);
+
+  // Live events and counters for the whole console.
+  useEffect(() => {
+    if (!user) return;
+    reloadSettings();
+    api<Ev[]>("/api/events?limit=30").then(setLastEvents).catch(() => undefined);
+    return socket("/api/ws/events", (m) => {
+      const msg = JSON.parse(m.data as string);
+      if (msg.type === "stats") setStats(msg.stats);
+      if (msg.type === "event") {
+        const ev: Ev = msg.event;
+        setLastEvents((x) => [ev, ...x].slice(0, 60));
+        if (ev.kind === "alert") {
+          toast(`${translate(lang, `rule.${ev.rule}`)} · ${ev.person_name || translate(lang, "live.unknown_person")} · ${ev.camera_name}`, "alert");
+          if (settingsRef.current?.rules.alert_sound) beep();
+        }
+      }
+    });
+  }, [user, lang, toast, reloadSettings]);
+
+  const logout = useCallback(() => {
+    api("/api/logout", { method: "POST" }).catch(() => undefined);
+    setToken(null); setUser(null); setMenu("");
+  }, []);
+
+  const ctx = useMemo<Ctx | null>(() => user && {
+    user, lang, t, toast, settings, reloadSettings,
+    can: (role: Role) => RANK[user.role] >= RANK[role],
+    go: (p: string, arg?: unknown) => { setPage(p); setPageArg(arg ?? null); },
+  }, [user, lang, t, toast, settings, reloadSettings]);
+
+  if (!checked) return null;
+  if (!user || !ctx) return <Auth lang={lang} setLang={setLangState} t={t} onUser={(u) => { setUser(u); setPage("live"); }} />;
+
+  const tabs = ["live", "people", "cameras", "events", ...(user.role === "superadmin" ? ["accounts"] : []), "settings"];
+  const current = tabs.includes(page) ? page : "live";
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <div className="app" onClick={() => menu && setMenu("")}>
+        <header className="topbar glass">
+          <div className="brand"><span className="brand-mark"><Icon name="scan" size={22} /></span>Face Recognition</div>
+          <Seg nav label="Main" value={current} onChange={(p) => ctx.go(p)}
+            options={tabs.map((p) => ({ value: p, label: t(`nav.${p}`) }))} />
+          <div className="row" style={{ gap: 8 }}>
+            <div style={{ position: "relative" }}>
+              <button className="btn round" aria-haspopup="menu" aria-expanded={menu === "lang"}
+                onClick={(e) => { e.stopPropagation(); setMenu(menu === "lang" ? "" : "lang"); }}>
+                <Icon name="globe" size={18} />{lang.toUpperCase()}
+              </button>
+              {menu === "lang" && (
+                <div className="menu glass pop" role="menu">
+                  {LANGS.map((l) => (
+                    <button key={l} role="menuitemradio" aria-checked={l === lang} onClick={() => setLangState(l)}>{LANG_NAMES[l]}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button className="btn icon" aria-label={theme === "dark" ? t("set.light") : t("set.dark")}
+              onClick={() => setThemeState(theme === "dark" ? "light" : "dark")}>
+              <Icon name={theme === "dark" ? "sun" : "moon"} />
+            </button>
+            <div style={{ position: "relative" }}>
+              <button className="btn round" aria-haspopup="menu" aria-expanded={menu === "user"} style={{ paddingLeft: 6 }}
+                onClick={(e) => { e.stopPropagation(); setMenu(menu === "user" ? "" : "user"); }}>
+                <span className="chip" style={{ width: 32, height: 32, padding: 0, justifyContent: "center" }}>
+                  {(user.display_name || user.username).slice(0, 2).toUpperCase()}
+                </span>
+                {t(`role.${user.role}`)}
+              </button>
+              {menu === "user" && (
+                <div className="menu glass pop" role="menu">
+                  <div className="small mute" style={{ padding: "8px 14px" }}>{user.display_name}<br />@{user.username}</div>
+                  <button role="menuitem" onClick={logout}><span className="row"><Icon name="out" size={18} />{t("auth.logout")}</span></button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main key={current} className="page">
+          {current === "live" && <Live stats={stats} events={lastEvents} />}
+          {current === "people" && <People arg={pageArg} />}
+          {current === "cameras" && <Cameras />}
+          {current === "events" && <Events fresh={lastEvents[0]?.id ?? 0} />}
+          {current === "accounts" && <Accounts />}
+          {current === "settings" && <SettingsPage theme={theme} setTheme={setThemeState} setLang={setLangState} onServerChange={logout} />}
+        </main>
+
+        <div className="toasts" aria-live="assertive">
+          {toasts.map((x) => (
+            <div key={x.id} className={`toast glass ${x.kind}`}>
+              {x.kind === "alert" && <span style={{ color: "var(--danger)" }}><Icon name="alert" /></span>}
+              {x.text}
+            </div>
+          ))}
+        </div>
+      </div>
+    </AppCtx.Provider>
+  );
+}

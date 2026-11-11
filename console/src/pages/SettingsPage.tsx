@@ -1,0 +1,173 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, getServer, setServer, type EngineInfo, type Settings } from "../api";
+import { LANG_NAMES, LANGS, type Lang } from "../i18n";
+import { errorText, Field, Seg, Switch, useApp } from "../ui";
+
+const PROFILES = ["auto", "cpu", "light", "balanced", "ultra"];
+type Rec = Settings["recognition"];
+
+function Slider({ label, value, min, max, step, pct, onChange, disabled }: {
+  label: string; value: number; min: number; max: number; step: number; pct?: boolean; onChange: (v: number) => void; disabled: boolean;
+}) {
+  return (
+    <label className="col" style={{ gap: 4, fontSize: 14 }}>
+      <span className="row between"><span>{label}</span><b className="mono">{pct ? `${Math.round(value * 100)}%` : value}</b></span>
+      <input type="range" min={min} max={max} step={step} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} />
+    </label>
+  );
+}
+
+export default function SettingsPage({ theme, setTheme, setLang, onServerChange }: {
+  theme: string; setTheme: (t: string) => void; setLang: (l: Lang) => void; onServerChange: () => void;
+}) {
+  const { t, lang, can, toast, settings, reloadSettings, go } = useApp();
+  const edit = can("admin");
+  const [tab, setTab] = useState("general");
+  const [s, setS] = useState<Settings | null>(settings);
+  const [eng, setEng] = useState<EngineInfo | null>(null);
+  const [pairs, setPairs] = useState<{ a: number; a_name: string; b: number; b_name: string; similarity: number }[] | null>(null);
+  const [server, setServerInput] = useState(getServer());
+
+  useEffect(() => { if (settings && !s) setS(settings); }, [settings, s]);
+  const loadEngine = useCallback(() => {
+    api<EngineInfo>("/api/engine").then(setEng).catch(() => undefined);
+    if (edit) api<typeof pairs>("/api/engine/gallery-check").then(setPairs).catch(() => undefined);
+  }, [edit]);
+  useEffect(() => {
+    if (tab !== "engine") return;
+    loadEngine();
+    const timer = setInterval(loadEngine, 3000);
+    return () => clearInterval(timer);
+  }, [tab, loadEngine]);
+
+  const save = async (next: Settings) => {
+    setS(next);
+    try { await api("/api/settings", { method: "PUT", json: next }); reloadSettings(); toast(t("set.saved")); loadEngine(); }
+    catch (e) { toast(errorText(e, t), "alert"); }
+  };
+  const rec = (k: keyof Rec, v: number | boolean) => s && setS({ ...s, recognition: { ...s.recognition, [k]: v } });
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>{t("nav.settings")}</h1>
+        <Seg value={tab} onChange={setTab} options={["general", "recognition", "engine"].map((x) => ({ value: x, label: t(`set.${x}`) }))} />
+      </div>
+      {!edit && <p className="small mute" style={{ padding: "0 6px" }}>{t("set.readonly")}</p>}
+
+      {tab === "general" && s && (
+        <div className="bento stagger">
+          <section className="glass panel col" style={{ flex: "1 1 340px" }}>
+            <Field label={t("set.language")}>
+              <select className="input" value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+                {LANGS.map((l) => <option key={l} value={l}>{LANG_NAMES[l]}</option>)}
+              </select>
+            </Field>
+            <div className="col" style={{ gap: 8 }}>
+              <span className="small mute" style={{ fontWeight: 500 }}>{t("set.theme")}</span>
+              <Seg value={theme} onChange={setTheme} options={[{ value: "light", label: t("set.light") }, { value: "dark", label: t("set.dark") }]} />
+            </div>
+            <Field label={t("set.server")} hint={t("auth.server_hint")}>
+              <input className="input mono" value={server} onChange={(e) => setServerInput(e.target.value)} />
+            </Field>
+            {server !== getServer() && <button className="btn" onClick={() => { setServer(server); onServerChange(); }}>{t("connect")}</button>}
+          </section>
+          <section className="glass panel col" style={{ flex: "1 1 340px" }}>
+            <div className="col" style={{ gap: 8 }}>
+              <span className="small mute" style={{ fontWeight: 500 }}>{t("set.site_mode")}</span>
+              <div className="row wrap">
+                {(["hotel", "market"] as const).map((m) => (
+                  <button key={m} className="profile-card" disabled={!edit} aria-pressed={s.site_mode === m} onClick={() => save({ ...s, site_mode: m })}>
+                    <b>{t(`mode.${m}`)}</b><span className="tiny mute">{t(`modedesc.${m}`)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <Switch label={t("set.alert_sound")} checked={s.rules.alert_sound} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_sound: v } })} />
+            <Switch label={t("set.alert_unknown")} checked={s.rules.alert_unknown_everywhere} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_unknown_everywhere: v } })} />
+          </section>
+        </div>
+      )}
+
+      {tab === "recognition" && s && (
+        <section className="glass panel col pop" style={{ gap: 18 }}>
+          <div className="form-grid" style={{ gap: 22 }}>
+            <Slider label={t("thr.person_conf")} pct min={0.2} max={0.9} step={0.01} value={s.detection.person_conf} disabled={!edit}
+              onChange={(v) => setS({ ...s, detection: { ...s.detection, person_conf: v } })} />
+            <Slider label={t("thr.quality_min")} pct min={0.1} max={0.8} step={0.01} value={s.recognition.quality_min} disabled={!edit} onChange={(v) => rec("quality_min", v)} />
+            <Slider label={t("thr.min_good_frames")} min={1} max={10} step={1} value={s.recognition.min_good_frames} disabled={!edit} onChange={(v) => rec("min_good_frames", v)} />
+            <Slider label={t("thr.accept")} pct min={0.2} max={0.8} step={0.01} value={s.recognition.accept_similarity} disabled={!edit} onChange={(v) => rec("accept_similarity", v)} />
+            <Slider label={t("thr.margin")} pct min={0} max={0.3} step={0.01} value={s.recognition.margin} disabled={!edit} onChange={(v) => rec("margin", v)} />
+            <Slider label={t("thr.unknown_frames")} min={2} max={20} step={1} value={s.recognition.unknown_frames} disabled={!edit} onChange={(v) => rec("unknown_frames", v)} />
+            <Slider label={t("thr.unknown_sim")} pct min={0.05} max={0.5} step={0.01} value={s.recognition.unknown_similarity} disabled={!edit} onChange={(v) => rec("unknown_similarity", v)} />
+            <Slider label={t("thr.recheck")} min={0.5} max={10} step={0.5} value={s.recognition.recheck_seconds} disabled={!edit} onChange={(v) => rec("recheck_seconds", v)} />
+            <Slider label={t("thr.fusion")} pct min={0} max={1} step={0.05} value={s.recognition.fusion_lvface} disabled={!edit} onChange={(v) => rec("fusion_lvface", v)} />
+            <Slider label={t("thr.cooldown")} min={0} max={600} step={10} value={s.recognition.event_cooldown_seconds} disabled={!edit} onChange={(v) => rec("event_cooldown_seconds", v)} />
+          </div>
+          <Switch label={t("thr.liveness")} checked={s.recognition.liveness_on_enroll} disabled={!edit} onChange={(v) => rec("liveness_on_enroll", v)} />
+          {edit && <div className="row" style={{ justifyContent: "flex-end" }}><button className="btn primary" onClick={() => save(s)}>{t("save")}</button></div>}
+        </section>
+      )}
+
+      {tab === "engine" && s && (
+        <div className="col stagger" style={{ gap: 16 }}>
+          <section className="glass panel col">
+            <div className="row between wrap">
+              <h2 style={{ fontSize: 18 }}>{t("eng.profile")}</h2>
+              {eng && <span className="chip">{t("eng.active", { p: t(`prof.${eng.active_profile}`) })}</span>}
+            </div>
+            <div className="row wrap">
+              {PROFILES.map((p) => (
+                <button key={p} className="profile-card" disabled={!edit} aria-pressed={s.profile === p} onClick={() => save({ ...s, profile: p })}>
+                  <b>{t(`prof.${p}`)}</b><span className="tiny mute">{t(`profdesc.${p}`)}</span>
+                </button>
+              ))}
+            </div>
+            {eng?.error === "models_missing" && <p style={{ color: "var(--danger)", fontWeight: 600, fontSize: 14 }}>{t("eng.models_missing")}</p>}
+            {eng && eng.error && eng.error !== "models_missing" && <p className="mono small" style={{ color: "var(--danger)" }}>{eng.error}</p>}
+            {eng?.reembed.running && (
+              <div className="col" style={{ gap: 6 }}>
+                <span className="small">{t("eng.reembed", { done: eng.reembed.done, total: eng.reembed.total })}</span>
+                <div className="meter"><i style={{ width: `${eng.reembed.total ? (100 * eng.reembed.done) / eng.reembed.total : 5}%` }} /></div>
+              </div>
+            )}
+          </section>
+          {eng && (
+            <div className="bento">
+              <section className="glass panel col" style={{ flex: "1 1 320px" }}>
+                <h2 style={{ fontSize: 18 }}>{t("eng.hardware")}</h2>
+                <dl className="kv">
+                  <dt>GPU</dt><dd>{eng.hardware.gpu_name || t("eng.no_gpu")}{eng.hardware.vram_mb ? ` · ${Math.round(eng.hardware.vram_mb / 1024)} GB` : ""}</dd>
+                  <dt>CPU</dt><dd>{t("eng.cores", { n: eng.hardware.cores })}</dd>
+                  <dt>ONNX Runtime</dt><dd className="mono tiny">{eng.hardware.providers.map((p) => p.replace("ExecutionProvider", "")).join(" · ")}</dd>
+                </dl>
+              </section>
+              <section className="glass panel col" style={{ flex: "1 1 320px" }}>
+                <h2 style={{ fontSize: 18 }}>{t("eng.models")}</h2>
+                <dl className="kv">
+                  <dt>{t("eng.person_model")}</dt><dd className="mono tiny">{eng.models.person.file ?? "–"} · {eng.models.person.provider}</dd>
+                  <dt>{t("eng.face_model")}</dt><dd className="mono tiny">{eng.models.face.file ?? "–"} · {eng.models.face.provider}</dd>
+                  <dt>{t("eng.rec_models")}</dt><dd className="mono tiny">{eng.models.recognizers.map((r) => `${r.tag} · ${r.provider}`).join("\n") || "–"}</dd>
+                </dl>
+              </section>
+            </div>
+          )}
+          {edit && (
+            <section className="glass panel col">
+              <h2 style={{ fontSize: 18 }}>{t("eng.gallery_check")}</h2>
+              <p className="small mute">{t("eng.gallery_hint")}</p>
+              {pairs && pairs.length === 0 && <p className="small">{t("eng.gallery_ok")}</p>}
+              {pairs?.map((p) => (
+                <div key={`${p.a}-${p.b}`} className="row wrap well" style={{ padding: "10px 14px" }}>
+                  <button className="btn round" onClick={() => go("people", { open: p.a })}>{p.a_name}</button>
+                  <span className="chip warn mono">{Math.round(p.similarity * 100)}%</span>
+                  <button className="btn round" onClick={() => go("people", { open: p.b })}>{p.b_name}</button>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      )}
+    </>
+  );
+}

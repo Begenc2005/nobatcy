@@ -1,0 +1,168 @@
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ApiError, imageUrl, type Role, type Settings, type User } from "./api";
+import type { Lang } from "./i18n";
+
+export interface Ctx {
+  user: User;
+  lang: Lang;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+  can: (role: Role) => boolean;
+  toast: (text: string, kind?: "info" | "alert") => void;
+  settings: Settings | null;
+  reloadSettings: () => void;
+  go: (page: string, arg?: unknown) => void;
+}
+export const AppCtx = createContext<Ctx>(null as unknown as Ctx);
+export const useApp = () => useContext(AppCtx);
+
+export function errorText(e: unknown, t: Ctx["t"]): string {
+  if (e instanceof ApiError) {
+    if (e.status === 403) return t("err.forbidden");
+    for (const k of [`err.${e.code}`, `enr.${e.code}`]) {
+      const s = t(k);
+      if (s !== k) return s;
+    }
+  }
+  return t("err.generic");
+}
+
+const PATHS: Record<string, ReactNode> = {
+  live: <><rect x="3" y="6" width="13" height="12" rx="3" /><path d="M16 10l5-3v10l-5-3" /></>,
+  people: <><circle cx="12" cy="8" r="4" /><path d="M4 20c1.5-4 4.5-6 8-6s6.500 2 8 6" /></>,
+  cameras: <><rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="3" width="7" height="7" rx="2" /><rect x="3" y="14" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /></>,
+  events: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  accounts: <path d="M12 3l8 3v6c0 4.500-3.200 7.800-8 9-4.800-1.200-8-4.500-8-9V6l8-3z" />,
+  settings: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></>,
+  globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.500 2.600 3.800 5.600 3.800 9s-1.300 6.400-3.800 9c-2.500-2.600-3.800-5.600-3.800-9S9.500 5.600 12 3z" /></>,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.500 1.500M17.500 17.500L19 19M5 19l1.500-1.500M17.500 6.500L19 5" /></>,
+  moon: <path d="M20 14.500A8 8 0 019.500 4a8 8 0 1010.500 10.500z" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  x: <path d="M6 6l12 12M18 6L6 18" />,
+  search: <><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></>,
+  webcam: <><circle cx="12" cy="10" r="6" /><circle cx="12" cy="10" r="2" /><path d="M7 21h10M12 16v5" /></>,
+  upload: <path d="M12 16V4M7 9l5-5 5 5M4 20h16" />,
+  passport: <><rect x="5" y="3" width="14" height="18" rx="2" /><circle cx="12" cy="10" r="3" /><path d="M9 17h6" /></>,
+  scan: <><path d="M4 8V6a2 2 0 012-2h2M16 4h2a2 2 0 012 2v2M20 16v2a2 2 0 01-2 2h-2M8 20H6a2 2 0 01-2-2v-2" /><circle cx="12" cy="10.500" r="2.600" /><path d="M7.500 16.500c1-1.800 2.600-2.700 4.500-2.700s3.500.900 4.500 2.700" /></>,
+  alert: <><path d="M12 4l9 16H3l9-16z" /><path d="M12 10v4M12 17v.500" /></>,
+  check: <path d="M5 12.500l4.500 4.500L19 7.500" />,
+  out: <path d="M10 5H6a2 2 0 00-2 2v10a2 2 0 002 2h4M15 8l4 4-4 4M19 12H9" />,
+  trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />,
+};
+export function Icon({ name, size = 20 }: { name: string; size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{PATHS[name]}</svg>
+  );
+}
+
+/** Segmented control whose selection is a glass bubble that springs between options. */
+export function Seg<T extends string>({ value, options, onChange, nav, label }: {
+  value: T; options: { value: T; label: ReactNode }[]; onChange: (v: T) => void; nav?: boolean; label?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ x: 0, w: 0, y: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = ref.current?.querySelector<HTMLElement>('[data-on="1"]');
+    if (el) setPos({ x: el.offsetLeft, w: el.offsetWidth, y: el.offsetTop, h: el.offsetHeight });
+  }, [value, options.length, options.map((o) => String(o.value)).join("|")]);
+  useEffect(() => {
+    const onResize = () => {
+      const el = ref.current?.querySelector<HTMLElement>('[data-on="1"]');
+      if (el) setPos({ x: el.offsetLeft, w: el.offsetWidth, y: el.offsetTop, h: el.offsetHeight });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return (
+    <div className="seg" ref={ref} role={nav ? "navigation" : "group"} aria-label={label}>
+      <span className="bubble" style={{ transform: `translate(${pos.x}px, ${pos.y - 4}px)`, width: pos.w, height: pos.h || undefined, opacity: pos.w ? 1 : 0 }} />
+      {options.map((o) => (
+        <button key={o.value} type="button" data-on={o.value === value ? "1" : "0"} onClick={() => onChange(o.value)}
+          {...(nav ? { "aria-current": o.value === value ? ("page" as const) : undefined } : { "aria-pressed": o.value === value })}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <label className="row between" style={{ gap: 16, fontSize: 14 }}>
+      <span>{label}</span>
+      <button type="button" className="switch" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
+        onClick={() => onChange(!checked)} />
+    </label>
+  );
+}
+
+export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+      {hint && <span className="tiny">{hint}</span>}
+    </label>
+  );
+}
+
+export function Modal({ title, onClose, children, wide, footer }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal glass${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="row between">
+          <h2 style={{ fontSize: 22 }}>{title}</h2>
+          <button className="btn icon ghost" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
+        </div>
+        {children}
+        {footer && <div className="row wrap" style={{ justifyContent: "flex-end" }}>{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+/** An image behind the login: fetched with the token, shown from memory. */
+export function SecureImg({ path, className, alt, fallback }: { path: string | null; className?: string; alt: string; fallback?: ReactNode }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let made: string | null = null;
+    setUrl(null);
+    if (path) imageUrl(path).then((u) => { made = u; alive ? setUrl(u) : URL.revokeObjectURL(u); }).catch(() => undefined);
+    return () => { alive = false; if (made) URL.revokeObjectURL(made); };
+  }, [path]);
+  if (!url) return <div className={className} aria-label={alt}>{fallback}</div>;
+  return <img className={className} src={url} alt={alt} />;
+}
+
+export function initials(name: string): string {
+  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase() ?? "").join("");
+}
+
+export function timeOf(iso: string, lang: string): string {
+  return new Date(iso).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+export function dateTimeOf(iso: string, lang: string): string {
+  return new Date(iso).toLocaleString(lang, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export function beep() {
+  try {
+    const ctx = new AudioContext();
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.45);
+    o.connect(g).connect(ctx.destination);
+    o.start();
+    o.stop(ctx.currentTime + 0.5);
+    o.onended = () => ctx.close();
+  } catch { /* audio is optional */ }
+}
