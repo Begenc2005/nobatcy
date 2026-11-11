@@ -24,9 +24,9 @@ if ($Action -eq "install") {
   if ($Mode -eq "server") {
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 `
       -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-    $action = New-ScheduledTaskAction -Execute $Exe -Argument "serve --host 0.0.0.0 --port 8750"
-    $trigger = New-ScheduledTaskTrigger -AtStartup
-    Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Settings $settings `
+    $taskAction = New-ScheduledTaskAction -Execute $Exe -Argument "serve --host 0.0.0.0 --port 8750"
+    $taskTrigger = New-ScheduledTaskTrigger -AtStartup
+    Register-ScheduledTask -TaskName $Task -Action $taskAction -Trigger $taskTrigger -Settings $settings `
       -User "SYSTEM" -RunLevel Highest -Force
     netsh advfirewall firewall add rule name="$Rule" dir=in action=allow protocol=TCP localport=8750
     Start-ScheduledTask -TaskName $Task
