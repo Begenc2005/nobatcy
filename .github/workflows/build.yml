@@ -43,9 +43,7 @@ jobs:
 
   linux-server:
     # The Docker images of the Linux server: build both, run them, and run the real chain inside.
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]'))
+    if: github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -63,7 +61,8 @@ jobs:
           docker rm -f fr
       - name: NVIDIA image (built and checked here; this runner has no graphics card)
         run: |
-          docker build -q -f deploy/Dockerfile.nvidia -t fr-engine:nvidia .
+          docker build --progress=plain -f deploy/Dockerfile.nvidia -t fr-engine:nvidia . 2>&1 | grep -v "^#[0-9]* \(sha256\|extracting\|[0-9.]* *\(Downloading\|Collecting\)\)" | tail -60
+          docker image inspect fr-engine:nvidia --format 'image size: {{.Size}}' 
           docker run --rm fr-engine:nvidia python3 - <<'EOF'
           import ctypes, glob, subprocess, onnxruntime as ort
           p = ort.get_available_providers(); print("providers:", p)
