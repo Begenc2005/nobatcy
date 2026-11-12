@@ -168,7 +168,7 @@ jobs:
           & $cli selftest --profile light --out selftest-dml.json
           $dml = Get-Content selftest-dml.json -Raw | ConvertFrom-Json
           $face = $dml.models.'scrfd_10g.onnx'
-          Write-Host "DirectML result: provider=$($face.provider) ms=$($face.ms) attempts=$($face.attempts | ConvertTo-Json -Compress)"
+          Write-Host "DirectML result: provider=$($face.provider) ms=$($face.ms) tests=$($dml.provider_tests | ConvertTo-Json -Compress)"
           if ($face.provider -ne "DmlExecutionProvider") { Write-Host "::warning::DirectML was not usable on this runner; see the attempts above" }
           Remove-Item Env:\FR_ALLOW_SOFTWARE_GPU, Env:\FR_ASSUME_GPU
 
