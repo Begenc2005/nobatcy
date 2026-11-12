@@ -68,6 +68,7 @@ jobs:
         run: |
           docker build --progress=plain -f deploy/Dockerfile.nvidia -t fr-engine:nvidia . 2>&1 | grep -v "^#[0-9]* \(sha256\|extracting\|[0-9.]* *\(Downloading\|Collecting\)\)" | tail -60
           docker image inspect fr-engine:nvidia --format 'image size: {{.Size}}' 
+          docker run --rm fr-engine:nvidia pip3 list 2>/dev/null | grep -i -E "onnxruntime|fr-engine|tensorrt|fastapi"
           docker run --rm -i fr-engine:nvidia python3 - <<'EOF'
           import ctypes, glob, subprocess, onnxruntime as ort
           p = ort.get_available_providers(); print("providers:", p)
@@ -145,6 +146,11 @@ jobs:
           pip install "./engine[directml]" pyinstaller
           pyinstaller --noconfirm --clean --distpath dist installer/fr-engine.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Ship the current Microsoft C++ runtime with the engine instead of the older copy that comes with Python.
+          foreach ($n in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll", "vcomp140.dll") {
+            Copy-Item "$env:SystemRoot\System32\$n" "dist\fr-engine\_internal\$n" -Force
+          }
+          (Get-Item dist\fr-engine\_internal\vcruntime140.dll).VersionInfo.FileVersion
 
       - name: Test the packaged engine with real models (CPU, then DirectML)
         shell: pwsh
@@ -327,6 +333,11 @@ jobs:
           pip install "./engine[nvidia]" pyinstaller pefile
           pyinstaller --noconfirm --clean --distpath "$env:WORK\dist" --workpath "$env:WORK\work" installer/fr-engine.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # ONNX Runtime's GPU providers need the current Microsoft C++ runtime: ship it instead of Python's older copy.
+          foreach ($n in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll", "vcomp140.dll") {
+            Copy-Item "$env:SystemRoot\System32\$n" "$env:WORK\dist\fr-engine\_internal\$n" -Force
+          }
+          (Get-Item "$env:WORK\dist\fr-engine\_internal\vcruntime140.dll").VersionInfo.FileVersion
 
       - name: Collect the NVIDIA libraries
         shell: pwsh
