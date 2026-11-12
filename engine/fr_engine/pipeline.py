@@ -81,6 +81,12 @@ class CameraWorker:
     def stop(self) -> None:
         self._stop.set()
 
+    def join(self, timeout: float = 5.0) -> None:
+        """Wait for the camera's threads; they must not be inside a model when the program exits."""
+        for t in self._threads:
+            if t.is_alive():
+                t.join(timeout)
+
     def reset_tracks(self) -> None:
         self._reset = True
 

@@ -358,8 +358,12 @@ class Core:
 
     def shutdown(self) -> None:
         self._stop.set()
-        for w in self.workers.values():
+        workers = list(self.workers.values())
+        for w in workers:
             w.stop()
+        for w in workers:
+            w.join()
+        self.workers.clear()
 
     def purge_events(self, days: int) -> int:
         with self.Session() as db:
