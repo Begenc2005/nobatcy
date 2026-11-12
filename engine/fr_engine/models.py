@@ -1,9 +1,13 @@
 """ONNX Runtime wrappers for the four AI models of the chain (plus liveness)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import logging
+import os
+import tempfile
 import threading
 from pathlib import Path
 
@@ -13,22 +17,147 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 
-def make_session(path: Path, providers: list):
-    """Create a session, falling back down the provider chain if one fails to load."""
+# What happened when each model was loaded; shown in Settings -> Engine and by ``fr-engine selftest``.
+REPORT: dict[str, list[dict]] = {}
+
+
+@contextlib.contextmanager
+def native_stderr():
+    """Capture what native libraries print to stderr (the reason a GPU provider failed to load)."""
+    box = {"text": ""}
+    tmp = saved = None
+    try:
+        tmp = tempfile.TemporaryFile()
+        try:
+            saved = os.dup(2)
+        except OSError:
+            saved = None
+        os.dup2(tmp.fileno(), 2)
+    except Exception:  # noqa: BLE001 - diagnostics only
+        tmp = None
+    try:
+        yield box
+    finally:
+        if tmp is not None:
+            try:
+                if saved is not None:
+                    os.dup2(saved, 2)
+                    os.close(saved)
+                else:
+                    null = os.open(os.devnull, os.O_WRONLY)
+                    os.dup2(null, 2)
+                    os.close(null)
+                tmp.seek(0)
+                box["text"] = tmp.read().decode(errors="replace").strip()[-700:]
+                tmp.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _name(entry) -> str:
+    return entry if isinstance(entry, str) else entry[0]
+
+
+def _probe_input(sess, fixed: dict[int, int]) -> dict[str, np.ndarray]:
+    """A deterministic, image-like test input for comparing two builds of the same model."""
+    inp = sess.get_inputs()[0]
+    shape = [d if isinstance(d, int) else fixed.get(i, 1) for i, d in enumerate(inp.shape)]
+    rng = np.random.default_rng(7)
+    low = rng.uniform(-1, 1, (shape[1], 14, 14)).astype(np.float32)
+    img = np.stack([cv2.resize(c, (shape[3], shape[2]), interpolation=cv2.INTER_CUBIC) for c in low])
+    return {inp.name: np.ascontiguousarray(np.broadcast_to(img, shape)).astype(np.float32)}
+
+
+def _flat(outs: list) -> np.ndarray:
+    return np.concatenate([np.asarray(o, np.float64).ravel() for o in outs if np.asarray(o).dtype.kind == "f"])
+
+
+def make_session(path: Path, providers: list, fixed: dict[int, int] | None = None, guard: float = 0.0):
+    """Create a session on the strongest provider that loads *and* agrees with the CPU result.
+
+    ``fixed`` gives the size to use for dynamic input dimensions (index -> size); TensorRT builds
+    its engine for exactly that shape so it never rebuilds in the middle of live video.
+    ``guard`` is the minimum cosine similarity to the CPU output on a test input. A GPU build that
+    drifts (for example FP16 overflow) is rejected and the next provider is tried.
+    """
     import onnxruntime as ort
 
-    so = ort.SessionOptions()
-    so.log_severity_level = 3
+    fixed = fixed or {}
+    report: list[dict] = []
+    REPORT[path.name] = report
+    reference = None
     last: Exception | None = None
-    for i in range(len(providers)):
+    i = 0
+    while i < len(providers):
+        name = _name(providers[i])
+        entry = providers[i]
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        if name == "DmlExecutionProvider":  # DirectML needs both of these
+            so.enable_mem_pattern = False
+            so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        if name == "TensorrtExecutionProvider" and fixed:
+            probe = reference or ort.InferenceSession(str(path), _plain_options(ort), providers=["CPUExecutionProvider"])
+            reference = probe
+            inp = probe.get_inputs()[0]
+            if any(not isinstance(d, int) for d in inp.shape):
+                dims = "x".join(str(d if isinstance(d, int) else fixed.get(k, 1)) for k, d in enumerate(inp.shape))
+                opts = dict(entry[1]) if not isinstance(entry, str) else {}
+                for key in ("trt_profile_min_shapes", "trt_profile_opt_shapes", "trt_profile_max_shapes"):
+                    opts[key] = f"{inp.name}:{dims}"
+                entry = (name, opts)
         try:
-            sess = ort.InferenceSession(str(path), so, providers=providers[i:])
-            log.info("%s -> %s", path.name, sess.get_providers()[0])
-            return sess
+            said = io.StringIO()
+            with native_stderr() as err, contextlib.redirect_stdout(said):
+                lower = [p for p in providers[i + 1:] if _name(p) != name]  # for nodes this provider cannot run
+                sess = ort.InferenceSession(str(path), so, providers=[entry, *lower])
+            err["text"] = (said.getvalue().strip() + " " + err["text"]).strip()[-700:]
         except Exception as exc:  # noqa: BLE001 - try the next provider
             last = exc
-            log.warning("%s failed on %s: %s", path.name, providers[i], str(exc).splitlines()[0][:160])
-    raise RuntimeError(f"cannot load {path}: {last}")
+            report.append({"provider": name, "ok": False, "detail": str(exc).strip()[-400:]})
+            log.warning("%s failed on %s: %s", path.name, name, str(exc).splitlines()[0][:200])
+            i += 1
+            continue
+        actual = sess.get_providers()[0]
+        if actual != name:
+            # ONNX Runtime fell back by itself: the requested provider could not be created.
+            last = RuntimeError(f"{name} could not be created")
+            report.append({"provider": name, "ok": False, "detail": err["text"] or "provider could not be created"})
+            log.warning("%s: %s is not usable here", path.name, name)
+            i += 1
+            continue
+        if guard > 0 and name != "CPUExecutionProvider":
+            try:
+                if reference is None:
+                    reference = ort.InferenceSession(str(path), _plain_options(ort), providers=["CPUExecutionProvider"])
+                feed = _probe_input(reference, fixed)
+                want = _flat(reference.run(None, feed))
+                got = _flat(sess.run(None, feed))
+                sim = float(want @ got / (np.linalg.norm(want) * np.linalg.norm(got) + 1e-12))
+            except Exception as exc:  # noqa: BLE001 - a provider that cannot run the model is no use
+                last = exc
+                report.append({"provider": name, "ok": False, "detail": f"test run failed: {str(exc).strip()[-300:]}"})
+                log.warning("%s: test run on %s failed: %s", path.name, name, str(exc).splitlines()[0][:200])
+                i += 1
+                continue
+            if not np.isfinite(sim) or sim < guard:
+                last = RuntimeError(f"{name} output differs from the CPU result (similarity {sim:.4f})")
+                report.append({"provider": name, "ok": False, "detail": f"rejected: similarity to CPU result {sim:.4f} < {guard}"})
+                log.warning("%s: %s rejected, similarity to CPU %.4f", path.name, name, sim)
+                i += 1
+                continue
+            report.append({"provider": name, "ok": True, "detail": f"matches CPU result ({sim:.4f})"})
+        else:
+            report.append({"provider": name, "ok": True, "detail": ""})
+        log.info("%s -> %s", path.name, name)
+        return sess
+    raise RuntimeError(f"cannot load {path.name}: {last}")
+
+
+def _plain_options(ort):
+    so = ort.SessionOptions()
+    so.log_severity_level = 3
+    return so
 
 
 def model_tag(path: Path) -> str:
@@ -64,7 +193,7 @@ class PersonDetector:
     PERSON_CLASS = 1  # COCO id inside the 91-way logits
 
     def __init__(self, path: Path, providers: list):
-        self.sess = make_session(path, providers)
+        self.sess = make_session(path, providers, guard=0.95)
         inp = self.sess.get_inputs()[0]
         self.input_name = inp.name
         self.size = int(inp.shape[2])
@@ -115,12 +244,16 @@ class FaceDetector:
     ANCHORS = 2
 
     def __init__(self, path: Path, providers: list):
-        self.sess = make_session(path, providers)
+        self.sess = make_session(path, providers, fixed={2: 640, 3: 640}, guard=0.95)
         inp = self.sess.get_inputs()[0]
         self.input_name = inp.name
         self.outputs = [o.name for o in self.sess.get_outputs()]
         # Some exports have a fixed spatial size; honour it.
         self.fixed = int(inp.shape[2]) if isinstance(inp.shape[2], int) else None
+        # On a GPU one fixed 640 input is both faster to set up and better for small faces;
+        # on the CPU head crops use 320 to save time.
+        self.on_gpu = self.sess.get_providers()[0] != "CPUExecutionProvider"
+        self.crop_size = 640 if self.on_gpu else 320
         self.lock = threading.Lock()
         self._centers: dict[tuple[int, int, int], np.ndarray] = {}
 
@@ -134,7 +267,7 @@ class FaceDetector:
 
     def __call__(self, bgr: np.ndarray, conf: float = 0.5, size: int = 640):
         """Return (boxes[N,4], scores[N], kps[N,5,2]) in the coordinates of ``bgr``."""
-        size = self.fixed or size
+        size = self.fixed or (640 if self.on_gpu else size)
         h, w = bgr.shape[:2]
         scale = min(size / h, size / w)
         nh, nw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
@@ -173,7 +306,7 @@ class Embedder:
     """A face recognition model: aligned 112x112 BGR crop -> unit 512-d vector."""
 
     def __init__(self, path: Path, providers: list):
-        self.sess = make_session(path, providers)
+        self.sess = make_session(path, providers, fixed={0: 1}, guard=0.98)
         inp = self.sess.get_inputs()[0]
         self.input_name = inp.name
         self.tag = model_tag(path)
@@ -190,8 +323,8 @@ class Embedder:
         x = np.ascontiguousarray((x / 255.0 - 0.5) / 0.5).transpose(0, 3, 1, 2)
         out = []
         with self.lock:
-            for i in range(0, len(x), 8):
-                out.append(self.sess.run(None, {self.input_name: np.ascontiguousarray(x[i:i + 8])})[0])
+            for i in range(len(x)):  # one face per run keeps the input shape fixed for every provider
+                out.append(self.sess.run(None, {self.input_name: np.ascontiguousarray(x[i:i + 1])})[0])
         return np.concatenate(out)
 
     def embed(self, crops: list[np.ndarray], flip: bool = False) -> tuple[np.ndarray, np.ndarray]:

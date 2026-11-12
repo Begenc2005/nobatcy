@@ -6,17 +6,34 @@ const CATS = ["guest", "staff", "vip", "visitor", "supplier", "watchlist"];
 const blank = (): Partial<Person> => ({ full_name: "", category: "guest", watchlist: false, doc_number: "", nationality: "",
   birth_date: "", sex: "", room: "", notes: "", allowed_zones: [], valid_until: null });
 
+/** The engine keeps times in UTC; the date-time field shows and edits local time. */
+function localInput(value: string | null | undefined): string {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
 function WebcamCapture({ onShot, onClose }: { onShot: (b: Blob) => void; onClose: () => void }) {
   const { t, toast } = useApp();
   const video = useRef<HTMLVideoElement>(null);
+  const cb = useRef({ onClose, t, toast });
+  cb.current = { onClose, t, toast };
   useEffect(() => {
+    // Open the camera once; the parent re-rendering must not restart the stream.
     let stream: MediaStream | null = null;
-    navigator.mediaDevices?.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } })
-      .then((s) => { stream = s; if (video.current) video.current.srcObject = s; })
-      .catch(() => { toast(t("enr.cam_denied"), "alert"); onClose(); });
-    if (!navigator.mediaDevices) { toast(t("enr.cam_denied"), "alert"); onClose(); }
-    return () => stream?.getTracks().forEach((x) => x.stop());
-  }, [onClose, t, toast]);
+    let gone = false;
+    const fail = () => { cb.current.toast(cb.current.t("enr.cam_denied"), "alert"); cb.current.onClose(); };
+    if (!navigator.mediaDevices?.getUserMedia) { fail(); return; }
+    navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } })
+      .then((s) => {
+        if (gone) { s.getTracks().forEach((x) => x.stop()); return; }
+        stream = s;
+        if (video.current) video.current.srcObject = s;
+      })
+      .catch(fail);
+    return () => { gone = true; stream?.getTracks().forEach((x) => x.stop()); };
+  }, []);
   const shoot = () => {
     const v = video.current;
     if (!v || !v.videoWidth) return;
@@ -60,7 +77,7 @@ function PersonModal({ id, start, zones, onClose, onChanged }: {
     if (!p.full_name?.trim()) return null;
     setBusy(true);
     try {
-      const body = { ...blank(), ...p, valid_until: p.valid_until || null };
+      const body = { ...blank(), ...p, valid_until: p.valid_until ? new Date(p.valid_until).toISOString() : null };
       const res = await api<Person>(pid ? `/api/persons/${pid}` : "/api/persons", { method: pid ? "PATCH" : "POST", json: body });
       setPid(res.id); setP(res); onChanged();
       toast(t("set.saved"));
@@ -161,7 +178,7 @@ function PersonModal({ id, start, zones, onClose, onChanged }: {
           </Field>
           <Field label={t("people.room")}><input className="input" value={p.room ?? ""} onChange={set("room")} /></Field>
           <Field label={t("people.valid_until")}>
-            <input className="input" type="datetime-local" value={(p.valid_until ?? "").slice(0, 16)} onChange={(e) => setP({ ...p, valid_until: e.target.value || null })} />
+            <input className="input" type="datetime-local" value={localInput(p.valid_until)} onChange={(e) => setP({ ...p, valid_until: e.target.value || null })} />
           </Field>
         </div>
         <Switch label={t("people.watchlist")} checked={!!p.watchlist} onChange={(v) => setP({ ...p, watchlist: v })} disabled={!edit} />

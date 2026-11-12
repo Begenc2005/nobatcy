@@ -13,11 +13,11 @@ import numpy as np
 
 from . import rules, vision
 from .store import utcnow
-from .tracker import ByteTracker
+from .tracker import ByteTracker, iou_matrix
 from .voting import ANALYZING, RECOGNIZED, UNKNOWN, TrackVote
 
 log = logging.getLogger(__name__)
-os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;5000000")
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
 FACES_PER_FRAME = {"cpu": 2, "light": 4, "balanced": 8, "ultra": 12}
 
@@ -27,8 +27,16 @@ def open_capture(url: str) -> cv2.VideoCapture:
     if url.strip().isdigit():
         idx = int(url)
         cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(idx)
+        if os.name == "nt" and not cap.isOpened():  # some cameras only answer through Media Foundation
+            cap.release()
+            cap = cv2.VideoCapture(idx)
     else:
-        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+        try:
+            # Without these a dead network camera can block the reader for minutes.
+            cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000,
+                                                         cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
+        except Exception:  # noqa: BLE001 - older OpenCV builds do not take open parameters
+            cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return cap
 
@@ -39,6 +47,8 @@ class TrackState:
     first_seen: float = 0.0
     best_q: float = -1.0
     snapshot: bytes | None = None
+    best_vecs: dict = field(default_factory=dict)  # face vectors of the best frame (to tell unknown people apart)
+    unknown_id: int = 0
     announced: tuple = ()  # (state, person_id) last turned into an event
     alerted: set = field(default_factory=set)
     alerts: list = field(default_factory=list)
@@ -140,19 +150,21 @@ class CameraWorker:
         h, w = frame.shape[:2]
         now = time.time()
         tracks = []
-        if core.person is not None:
+        person = core.person  # one reference for the whole frame: a profile switch may clear it meanwhile
+        if person is not None:
             det = cfg.detection
             if self._tracker is None or self._reset:
                 self._tracker = ByteTracker(det.person_conf, det.track_low_conf, det.track_lost_seconds)
                 self._states.clear()
                 self._reset = False
             self._tracker.high, self._tracker.low = det.person_conf, det.track_low_conf
-            boxes, scores = core.person(frame, low=det.track_low_conf)
+            self._tracker.lost_seconds = det.track_lost_seconds
+            boxes, scores = person(frame, low=det.track_low_conf)
             tracks = self._tracker.update(boxes, scores, now)
             alive = {t.id for t in self._tracker.tracks}
             for tid in [k for k in self._states if k not in alive]:
                 del self._states[tid]
-            if core.ready and not core.reembed_state["running"]:
+            if core.state == "ready":
                 self._recognise(frame, tracks, now)
         out = []
         for t in tracks:
@@ -162,8 +174,8 @@ class CameraWorker:
             b = t.box
             out.append({
                 "id": t.id,
-                "box": [round(float(b[0] / w), 4), round(float(b[1] / h), 4),
-                        round(float(b[2] / w), 4), round(float(b[3] / h), 4)],
+                "box": [round(min(max(float(b[0] / w), 0.0), 1.0), 4), round(min(max(float(b[1] / h), 0.0), 1.0), 4),
+                        round(min(max(float(b[2] / w), 0.0), 1.0), 4), round(min(max(float(b[3] / h), 0.0), 1.0), 4)],
                 "state": d.state if d else ANALYZING,
                 "person_id": p.id if p else None,
                 "name": p.name if p else "",
@@ -189,37 +201,59 @@ class CameraWorker:
                 self._states[t.id] = TrackState(first_seen=now)
         due = [t for t in tracks if self._states[t.id].vote.due(now, rec)]
         due.sort(key=lambda t: self._states[t.id].vote.last_analysis)
-        ada = next((e for e in core.embedders if e.family == "adaface"), None)
+        face, embedders = core.face, core.embedders
+        if face is None or not embedders:
+            return
+        ada = next((e for e in embedders if e.family == "adaface"), None)
         weights = core.weights()
+        face_conf = core.settings.detection.face_conf
+
+        # 1) Find each due person's own face: the one nearest to where their head should be.
+        found = []
         for t in due[:FACES_PER_FRAME.get(core.active_profile, 4)]:
             st = self._states[t.id]
             st.vote.last_analysis = now
             x1, y1, x2, y2 = vision.head_region(t.box, w, h)
             if x2 - x1 < 12 or y2 - y1 < 12:
                 continue
-            crop = frame[y1:y2, x1:x2]
-            fb, fs, fk = core.face(crop, conf=core.settings.detection.face_conf, size=320)
+            fb, fs, fk = face(frame[y1:y2, x1:x2], conf=face_conf, size=face.crop_size)
             if len(fb) == 0:
                 continue
-            i = int(np.argmax(fs * (fb[:, 2] - fb[:, 0]) * (fb[:, 3] - fb[:, 1])))
-            box = fb[i] + np.array([x1, y1, x1, y1], np.float32)
-            kps = fk[i] + np.array([x1, y1], np.float32)
-            aligned = vision.align(frame, kps)
-            vecs, ada_norm = {}, None
-            # A cheap first look at quality avoids running the big models on hopeless frames.
-            if vision.quality(aligned, box, kps, float(fs[i])) < rec.quality_min * 0.7:
+            bx = t.box
+            bw = max(float(bx[2] - bx[0]), 1.0)
+            head = np.array([(bx[0] + bx[2]) / 2, bx[1] + 0.12 * (bx[3] - bx[1])], np.float32)
+            centers = (fb[:, :2] + fb[:, 2:]) / 2 + np.array([x1, y1], np.float32)
+            dist = np.linalg.norm(centers - head, axis=1) / bw
+            i = int(np.argmin(dist))
+            if dist[i] > 0.6:  # a neighbour's face inside this person's box
                 continue
-            for emb in core.embedders:
+            found.append((float(dist[i]), t, st, fb[i] + np.array([x1, y1, x1, y1], np.float32),
+                          fk[i] + np.array([x1, y1], np.float32), float(fs[i])))
+        # 2) In a crowd two person boxes can contain the same face; it belongs to the nearer person only.
+        found.sort(key=lambda c: c[0])
+        taken: list[np.ndarray] = []
+        for _, t, st, box, kps, score in found:
+            if any(iou_matrix(box[None], other[None])[0, 0] > 0.5 for other in taken):
+                continue
+            taken.append(box)
+            aligned = vision.align(frame, kps)
+            # A cheap first look at quality avoids running the big models on hopeless frames.
+            if vision.quality(aligned, box, kps, score) < rec.quality_min * 0.7:
+                continue
+            vecs, ada_norm = {}, None
+            for emb in embedders:
                 v, norms = emb.embed([aligned], flip=core.flip_tta)
                 vecs[emb.tag] = v[0]
                 if emb is ada and norms[0] > 2:
                     ada_norm = float(norms[0])
-            q = vision.quality(aligned, box, kps, float(fs[i]), ada_norm)
+            q = vision.quality(aligned, box, kps, score, ada_norm)
             if q < rec.quality_min:
                 continue
-            st.vote.add(q, core.gallery.match(vecs, weights))
+            if st.vote.add(q, core.gallery.match(vecs, weights), rec):
+                # The track now shows a different person: their pictures must not be mixed.
+                st.best_q, st.snapshot, st.best_vecs, st.unknown_id = -1.0, None, {}, 0
             if q > st.best_q:
-                st.best_q = q
+                st.best_q, st.best_vecs = q, vecs
                 bx = t.box
                 mx, my = 0.08 * (bx[2] - bx[0]), 0.05 * (bx[3] - bx[1])
                 snap = frame[int(max(0, bx[1] - my)):int(min(h, bx[3] + my)),
@@ -234,23 +268,31 @@ class CameraWorker:
         core = self.core
         rec = core.settings.recognition
         d = st.vote.decision
+        if d.person_id and d.person_id not in core.people:
+            # The person was deleted while in view: forget the name and look again.
+            st.vote = TrackVote()
+            st.alerts = []
+            return
         key = (d.state, d.person_id)
+        if d.state == UNKNOWN and not st.unknown_id:
+            # The same unknown person gets one identity even if the tracker loses and finds them again.
+            st.unknown_id = core.unknown_identity(self.id, st.best_vecs)
         if d.state != ANALYZING and key != st.announced:
             st.announced = key
             if d.state == RECOGNIZED:
                 if core.cooldown_ok(("rec", d.person_id, self.id), rec.event_cooldown_seconds):
                     core.record_event("recognized", self, t.id, d.person_id, d.score, snapshot=st.snapshot)
-            elif d.state == UNKNOWN:
+            elif core.cooldown_ok(("unknown", st.unknown_id, self.id), rec.event_cooldown_seconds):
                 core.record_event("unknown", self, t.id, None, d.score, snapshot=st.snapshot)
         person = core.people.get(d.person_id) if d.person_id else None
         found = rules.evaluate(core.settings.site_mode, d.state, person, self.zone, now - st.first_seen,
                                utcnow(), core.settings.rules.alert_unknown_everywhere)
         st.alerts = found
         for rule in found:
-            if rule in st.alerted:
+            if (rule, d.person_id) in st.alerted:
                 continue
-            st.alerted.add(rule)
-            who = d.person_id if d.person_id else f"t{t.id}"
+            st.alerted.add((rule, d.person_id))
+            who = d.person_id if d.person_id else (f"u{st.unknown_id}" if st.unknown_id else f"t{t.id}")
             if core.cooldown_ok(("alert", rule, who, self.id), rec.event_cooldown_seconds):
                 core.record_event("alert", self, t.id, d.person_id, d.score, rule=rule, snapshot=st.snapshot)
 

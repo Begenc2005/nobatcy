@@ -6,6 +6,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -16,6 +17,9 @@ from .config import Paths, Settings
 from .gallery import Gallery
 from .models import Embedder, FaceDetector, Liveness, PersonDetector
 from .store import (Camera, Embedding, Event, FaceSample, Person, Setting, Vault, Zone, open_db, utcnow)
+
+if TYPE_CHECKING:
+    from .pipeline import CameraWorker
 
 log = logging.getLogger(__name__)
 
@@ -54,10 +58,18 @@ class Core:
         self._model_lock = threading.RLock()
         self._reembed_lock = threading.Lock()
         self._generation = 0
+        self.loading = False
+        self._unknowns: deque[tuple[float, int, int, dict]] = deque(maxlen=200)  # (time, camera, id, vectors)
+        self._unknown_seq = 0
+        self._stop = threading.Event()
         self.refresh_caches()
         if load_models:
-            self.load_models()
+            # Models load in the background: building TensorRT engines on first start can take many
+            # minutes, and the console must be reachable (and show that) in the meantime.
+            self.loading = True
             self.sync_cameras()
+            threading.Thread(target=self.load_models, daemon=True, name="load-models").start()
+            threading.Thread(target=self._housekeeping, daemon=True, name="housekeeping").start()
 
     # ------------------------------------------------------------ settings
     def _load_settings(self) -> Settings:
@@ -79,6 +91,12 @@ class Core:
     def ready(self) -> bool:
         return bool(self.person and self.face and self.embedders)
 
+    @property
+    def state(self) -> str:
+        if self.loading or self.reembed_state["running"]:
+            return "loading"
+        return "ready" if self.ready else "error"
+
     def weights(self) -> dict[str, float]:
         w = self.settings.recognition.fusion_lvface
         return {e.tag: (w if e.family == "lvface" else 1.0 - w) for e in self.embedders} \
@@ -87,9 +105,14 @@ class Core:
     def load_models(self) -> None:
         """(Re)load the models for the selected profile, then bring the gallery in line."""
         with self._model_lock:
+            self.loading = True
             wanted = self.settings.profile
             profile = hardware.auto_profile(self.hw) if wanted == "auto" else wanted
             files = hardware.resolve(profile, self.paths.models_dir)
+            # Let go of the old models before loading new ones so both never sit in (video) memory at once.
+            self._generation += 1
+            self.person = self.face = self.spoof = None
+            self.embedders = []
             person = face = spoof = None
             embedders: list[Embedder] = []
             error = ""
@@ -115,9 +138,12 @@ class Core:
             self.person, self.face, self.embedders, self.spoof = person, face, embedders, spoof
             self.model_files, self.active_profile, self.model_error = files, profile, error
             self.flip_tta = files["flip_tta"]
-            for w in self.workers.values():
+            for w in list(self.workers.values()):
                 w.reset_tracks()
-        self.reembed()
+        try:
+            self.reembed()
+        finally:
+            self.loading = False
 
     # ------------------------------------------------------------- gallery
     def refresh_caches(self) -> None:
@@ -180,9 +206,15 @@ class Core:
     # ------------------------------------------------------------ enrolment
     def enroll(self, person_id: int, bgr: np.ndarray, source: str = "upload", force: bool = False) -> dict:
         """Add one face sample. Raises ``EnrollError`` with a reason the console can explain."""
+        if self.loading or self.reembed_state["running"]:
+            raise EnrollError("engine_busy")
         if not self.ready:
             raise EnrollError("engine_not_ready")
         cfg = self.settings.recognition
+        h0, w0 = bgr.shape[:2]
+        if max(h0, w0) > 1920:  # phone photos: keep the work bounded, the face stays large enough
+            k = 1920 / max(h0, w0)
+            bgr = cv2.resize(bgr, (int(w0 * k), int(h0 * k)), interpolation=cv2.INTER_AREA)
         boxes, scores, kps = self.face(bgr, conf=self.settings.detection.face_conf, size=640)
         if len(boxes) == 0:
             raise EnrollError("no_face")
@@ -234,6 +266,42 @@ class Core:
                 cut = now - 3600
                 self._cooldown = {k: v for k, v in self._cooldown.items() if v > cut}
             return True
+
+    def unknown_identity(self, camera_id: int, vecs: dict) -> int:
+        """A number for an unknown face, reused while the same face keeps turning up on this camera."""
+        now = time.time()
+        window = max(60.0, float(self.settings.recognition.event_cooldown_seconds))
+        weights = self.weights()
+        total = sum(weights.get(t, 1.0) for t in vecs) or 1.0
+        with self._lock:
+            if vecs:
+                for ts, cam, uid, old in reversed(self._unknowns):
+                    if now - ts > window:
+                        break
+                    if cam != camera_id or set(old) != set(vecs):
+                        continue
+                    sim = sum(weights.get(t, 1.0) * float(old[t] @ vecs[t]) for t in vecs) / total
+                    if sim >= self.settings.recognition.accept_similarity:
+                        self._unknowns.append((now, camera_id, uid, vecs))
+                        return uid
+            self._unknown_seq += 1
+            self._unknowns.append((now, camera_id, self._unknown_seq, vecs))
+            return self._unknown_seq
+
+    def _housekeeping(self) -> None:
+        """Hourly: delete events past the retention period and expired sign-in sessions."""
+        from .store import Session as SessionRow
+
+        while not self._stop.wait(5.0):
+            try:
+                self.purge_events(self.settings.storage.retention_days)
+                with self.Session() as db:
+                    db.execute(delete(SessionRow).where(SessionRow.expires < time.time()))
+                    db.commit()
+            except Exception:  # noqa: BLE001
+                log.exception("housekeeping failed")
+            if self._stop.wait(3600.0):
+                break
 
     def record_event(self, kind: str, camera: "CameraWorker", track_id: int, person_id: int | None,
                      score: float, rule: str = "", snapshot: bytes | None = None) -> None:
@@ -289,6 +357,7 @@ class Core:
                     self.workers[cid].start()
 
     def shutdown(self) -> None:
+        self._stop.set()
         for w in self.workers.values():
             w.stop()
 

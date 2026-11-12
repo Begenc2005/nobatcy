@@ -55,15 +55,37 @@ The engine enforces these on every request; hiding a button in the console is no
 
 ## Install on Windows
 
-1. Put `FaceRecognition-Setup-x.y.z.exe` (Releases page) and the models archive into the **same folder**.
-   The setup accepts `fr-models.zip` or `sakcy-models.zip`, plus `fr-models-ultra.zip` or
-   `sakcy-models-ultra-addon.zip` for the Ultra profile. The archive holds `person/`, `face/`, `rec/`, `spoof/`.
-2. Run the setup and choose **Single PC**, **Server** or **Station**.
-3. Open *Face Recognition*. On first start, create the main admin account. On a station, enter the server address
+There are two setups. Both offer **Single PC**, **Server** and **Station**.
+
+| Setup | For | Hardware path |
+|---|---|---|
+| `FaceRecognition-Setup-x.y.z.exe` | any PC | DirectML on AMD, Intel and NVIDIA cards; otherwise the CPU |
+| `FaceRecognition-Setup-NVIDIA-x.y.z.exe` + its `.bin` parts | PCs with an NVIDIA card | TensorRT FP16, CUDA as fallback |
+
+1. Download the setup into one folder. For the NVIDIA setup download the `.exe` **and every `.bin` part**.
+2. Put the models archive into the **same folder**. The setup accepts `fr-models.zip` or `sakcy-models.zip`, plus
+   `fr-models-ultra.zip` or `sakcy-models-ultra-addon.zip` for the Ultra profile. The archive holds `person/`, `face/`,
+   `rec/`, `spoof/`.
+3. Run the setup and choose the install type.
+4. Open *Face Recognition*. On first start, create the main admin account. On a station, enter the server address
    (for example `http://192.168.1.10:8750`).
 
-The Windows engine uses DirectML (any DirectX 12 card, including NVIDIA) or the CPU. TensorRT FP16 is used
-automatically where an ONNX Runtime build with TensorRT is installed, such as the Linux NVIDIA image below.
+With the NVIDIA setup the first start optimises every model for the installed card (TensorRT engine build). This takes
+10 to 30 minutes, happens once, and the console shows a notice meanwhile. Settings → Engine shows which hardware path
+each model runs on and, if a path was not used, the reason.
+
+Every GPU result is compared with the CPU result of the same model when it is loaded. A build that disagrees
+(for example half-precision overflow) is rejected and the next path is used, so a faulty GPU path cannot silently
+change who is recognised.
+
+### Checking an installation
+
+```
+"C:\Program Files\Face Recognition\engine\fr-engine-cli.exe" selftest
+```
+
+prints the detected hardware, the profile, and for each model the hardware path, load time, time per run and the
+result of the CPU comparison. Other commands: `hardware`, `import-models <zip>`, `reset-password <user>`.
 
 ## Install on a Linux server
 
@@ -73,6 +95,23 @@ docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
 Use `deploy/Dockerfile.nvidia` for CUDA + TensorRT. Stations then connect to `http://<server>:8750`.
+
+## What the build checks
+
+Every release build runs, on GitHub's machines:
+
+- the logic and API tests, and the real recognition chain with the CPU-profile models (branch `ci-models`);
+- the packaged Windows engine with real models on the CPU and through DirectML;
+- the installer in Single PC and Server mode, including the desktop window signing in to the installed engine;
+- the NVIDIA setup: that every CUDA, cuDNN and TensorRT library the GPU providers need is in the bundle and loads;
+- both Docker images, including the real chain inside the CPU image.
+
+GitHub's machines have no graphics card, so inference on a physical GPU is not part of the build. Run `selftest` on
+the target PC to confirm it.
+
+## Deferred features
+
+See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Development
 
@@ -88,7 +127,6 @@ Face images, event snapshots and face vectors are encrypted at rest (AES-256-GCM
 Camera addresses are hidden from Viewers. Faces are biometric data: check the consent and notice rules that apply where
 the system is installed.
 
-## Model licences
+## Model files
 
-The model weights are not part of this repository. Check each model's licence before commercial use: the InsightFace
-(SCRFD) weights and the LVFace model card state non-commercial research use, and commercial licences are sold separately.
+The model weights are not part of this repository; they are distributed as separate archives.

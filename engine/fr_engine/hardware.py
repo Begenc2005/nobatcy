@@ -60,9 +60,26 @@ def _run(cmd: list[str], timeout: float = 6.0) -> str:
         return ""
 
 
+_VENDOR_RANK = {"nvidia": 3, "amd": 2, "intel": 1, "": 0}
+
+
+def _vendor(name: str) -> str:
+    low = name.lower()
+    if "nvidia" in low or "geforce" in low or "quadro" in low:
+        return "nvidia"
+    if "amd" in low or "radeon" in low:
+        return "amd"
+    if "intel" in low:
+        return "intel"
+    return ""  # e.g. "Microsoft Basic Display Adapter": no real graphics card
+
+
 def detect() -> Hardware:
     import os
 
+    from . import nvidia_runtime
+
+    nvidia_runtime.setup()  # must run before ONNX Runtime looks for its GPU libraries
     hw = Hardware(cpu=platform.processor() or platform.machine(), cores=os.cpu_count() or 1)
     try:
         import onnxruntime as ort
@@ -73,18 +90,25 @@ def detect() -> Hardware:
 
     if shutil.which("nvidia-smi"):
         out = _run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
-        if out:
-            name, _, mem = out.splitlines()[0].partition(",")
-            hw.gpu_name, hw.gpu_vendor = name.strip(), "nvidia"
-            hw.vram_mb = int(mem.strip() or 0) if mem.strip().isdigit() else 0
+        best = (0, "")
+        for line in out.splitlines():
+            name, _, mem = line.partition(",")
+            mb = int(mem.strip()) if mem.strip().isdigit() else 0
+            if name.strip() and mb >= best[0]:
+                best = (mb, name.strip())
+        if best[1]:
+            hw.gpu_name, hw.gpu_vendor, hw.vram_mb = best[1], "nvidia", best[0]
     if not hw.gpu_name and platform.system() == "Windows":
         out = _run(["powershell", "-NoProfile", "-Command",
-                    "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)"])
-        if out:
-            hw.gpu_name = out.splitlines()[0].strip()
-            low = hw.gpu_name.lower()
-            hw.gpu_vendor = ("nvidia" if "nvidia" in low else "amd" if ("amd" in low or "radeon" in low)
-                             else "intel" if "intel" in low else "")
+                    "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"], timeout=15)
+        names = [n.strip() for n in out.splitlines() if n.strip()]
+        if names:
+            # A laptop lists the integrated and the discrete card; report the stronger one.
+            hw.gpu_name = max(names, key=lambda n: _VENDOR_RANK[_vendor(n)])
+            hw.gpu_vendor = _vendor(hw.gpu_name)
+    forced = os.environ.get("FR_ASSUME_GPU", "")  # build tests only: exercise a GPU path on a machine without one
+    if forced in _VENDOR_RANK and forced and not hw.gpu_vendor:
+        hw.gpu_vendor, hw.gpu_name = forced, f"(assumed {forced})"
     return hw
 
 
@@ -93,31 +117,43 @@ def auto_profile(hw: Hardware) -> str:
     has_trt_or_cuda = any(p in hw.providers for p in ("TensorrtExecutionProvider", "CUDAExecutionProvider"))
     has_dml = "DmlExecutionProvider" in hw.providers
     if hw.gpu_vendor == "nvidia" and (has_trt_or_cuda or has_dml):
-        series = re.search(r"(\d{4})", hw.gpu_name)
-        top = bool(series and series.group(1)[1:] in ("080", "090"))
-        if has_trt_or_cuda and (top or hw.vram_mb >= 15000):
-            return "ultra"
-        return "balanced"
-    if has_dml:
+        series = re.search(r"\b(\d)0([89])0\b", hw.gpu_name)  # x080 / x090 cards
+        big = hw.vram_mb >= 15000 or bool(series and int(series.group(1)) >= 4)
+        return "ultra" if (has_trt_or_cuda and big) else "balanced"
+    if has_dml and hw.gpu_vendor in ("amd", "intel"):
         return "light"
+    # No real graphics card: DirectML would only reach the software renderer, which is slower than the CPU path.
     return "cpu"
 
 
 def provider_chain(hw: Hardware, profile: str, cache_dir: Path) -> list:
     """Execution providers to try, strongest first. CPU is always the last fallback."""
+    import os
+
     chain: list = []
     if profile != "cpu":
-        if "TensorrtExecutionProvider" in hw.providers:
+        nvidia = hw.gpu_vendor == "nvidia"
+        if nvidia and "TensorrtExecutionProvider" in hw.providers:
             chain.append(("TensorrtExecutionProvider", {
+                "device_id": 0,
                 "trt_fp16_enable": True,
+                # Layer normalisation overflows in half precision on vision transformers; keep it in FP32.
+                "trt_layer_norm_fp32_fallback": True,
+                "trt_max_workspace_size": 2 * 1024 ** 3,
                 "trt_engine_cache_enable": True,
                 "trt_engine_cache_path": str(cache_dir),
                 "trt_timing_cache_enable": True,
+                "trt_timing_cache_path": str(cache_dir),
             }))
-        if "CUDAExecutionProvider" in hw.providers:
-            chain.append("CUDAExecutionProvider")
+        if nvidia and "CUDAExecutionProvider" in hw.providers:
+            chain.append(("CUDAExecutionProvider", {"device_id": 0}))
         if "DmlExecutionProvider" in hw.providers:
-            chain.append("DmlExecutionProvider")
+            if hw.gpu_vendor:
+                # On a laptop this picks the discrete card instead of the integrated one.
+                chain.append(("DmlExecutionProvider", {"performance_preference": "high_performance", "device_filter": "gpu"}))
+                chain.append(("DmlExecutionProvider", {"device_id": 0}))
+            elif os.environ.get("FR_ALLOW_SOFTWARE_GPU") == "1":
+                chain.append(("DmlExecutionProvider", {"device_id": 0}))  # software renderer, for tests only
     chain.append("CPUExecutionProvider")
     return chain
 

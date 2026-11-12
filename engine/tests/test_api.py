@@ -35,7 +35,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.1.0", "site_mode": "market"}
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.2.0", "site_mode": "market"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
     assert client.get("/api/me").status_code == 401
@@ -93,6 +93,21 @@ def test_enroll_without_models_is_refused_cleanly(client):
     png = cv2.imencode(".png", np.zeros((64, 64, 3), np.uint8))[1].tobytes()
     r = client.post(f"/api/persons/{pid}/samples", headers=auth(t["admin"]), files={"file": ("a.png", png)})
     assert r.status_code == 422 and r.json()["detail"]["code"] == "engine_not_ready"
+
+
+def test_access_end_time_is_stored_in_utc(client):
+    t = setup(client)
+    body = {"full_name": "Guest", "valid_until": "2026-11-12T15:00:00+05:00"}
+    r = client.post("/api/persons", headers=auth(t["admin"]), json=body).json()
+    assert r["valid_until"] == "2026-11-12T10:00:00Z"
+    assert client.core.people[r["id"]].valid_until.hour == 10
+
+
+def test_engine_reports_its_state(client):
+    t = setup(client)
+    e = client.get("/api/engine", headers=auth(t["viewer"])).json()
+    assert e["state"] == "error" and e["ready"] is False and e["models"]["person"]["report"] == []
+    assert client.get("/api/status", headers=auth(t["viewer"])).json()["state"] == "error"
 
 
 def test_mrz_endpoint_and_events_socket(client):

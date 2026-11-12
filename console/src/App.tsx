@@ -25,6 +25,7 @@ export default function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [lastEvents, setLastEvents] = useState<Ev[]>([]);
   const [menu, setMenu] = useState<"" | "lang" | "user">("");
+  const [engineState, setEngineState] = useState<{ state: string; reembed: { running: boolean; done: number; total: number } } | null>(null);
   const settingsRef = useRef<Settings | null>(null);
   settingsRef.current = settings;
 
@@ -52,7 +53,7 @@ export default function App() {
     api<Ev[]>("/api/events?limit=30").then(setLastEvents).catch(() => undefined);
     return socket("/api/ws/events", (m) => {
       const msg = JSON.parse(m.data as string);
-      if (msg.type === "stats") setStats(msg.stats);
+      if (msg.type === "stats") { setStats(msg.stats); setEngineState({ state: msg.state, reembed: msg.reembed }); }
       if (msg.type === "event") {
         const ev: Ev = msg.event;
         setLastEvents((x) => [ev, ...x].slice(0, 60));
@@ -67,6 +68,12 @@ export default function App() {
   const logout = useCallback(() => {
     api("/api/logout", { method: "POST" }).catch(() => undefined);
     setToken(null); setUser(null); setMenu("");
+  }, []);
+
+  useEffect(() => {
+    const out = () => { setToken(null); setUser(null); setMenu(""); };
+    window.addEventListener("fr-signed-out", out);
+    return () => window.removeEventListener("fr-signed-out", out);
   }, []);
 
   const ctx = useMemo<Ctx | null>(() => user && {
@@ -123,6 +130,19 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        {engineState?.state === "loading" && (
+          <div className="glass panel pop row" role="status" style={{ padding: "14px 20px", gap: 14 }}>
+            <span className="dot wait" />
+            <div className="col grow" style={{ gap: 2 }}>
+              <b className="small">
+                {engineState.reembed.running && engineState.reembed.total > 0
+                  ? t("eng.reembed", { done: engineState.reembed.done, total: engineState.reembed.total }) : t("eng.loading")}
+              </b>
+              <span className="tiny mute">{t("eng.loading_hint")}</span>
+            </div>
+          </div>
+        )}
 
         <main key={current} className="page">
           {current === "live" && <Live stats={stats} events={lastEvents} />}

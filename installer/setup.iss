@@ -4,7 +4,22 @@
 ;   Station   : console only, connects to a server
 #define AppVersion GetEnv("FR_VERSION")
 #if AppVersion == ""
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
+#endif
+; Build inputs (set by CI). FR_NVIDIA_DIR switches to the NVIDIA build: CUDA, cuDNN and TensorRT are added.
+#define EngineDir GetEnv("FR_ENGINE_DIR")
+#if EngineDir == ""
+  #define EngineDir "..\dist\fr-engine"
+#endif
+#define OutDir GetEnv("FR_OUT_DIR")
+#if OutDir == ""
+  #define OutDir "..\dist-installer"
+#endif
+#define NvDir GetEnv("FR_NVIDIA_DIR")
+#if NvDir != ""
+  #define Flavor "-NVIDIA"
+#else
+  #define Flavor ""
 #endif
 
 [Setup]
@@ -15,16 +30,27 @@ AppPublisher=Face Recognition
 DefaultDirName={autopf}\Face Recognition
 DefaultGroupName=Face Recognition
 DisableProgramGroupPage=yes
-OutputDir=..\dist-installer
-OutputBaseFilename=FaceRecognition-Setup-{#AppVersion}
+OutputDir={#OutDir}
+OutputBaseFilename=FaceRecognition-Setup{#Flavor}-{#AppVersion}
 SetupIconFile=..\console\src-tauri\icons\icon.ico
 UninstallDisplayIcon={app}\console\face-recognition-console.exe
-Compression=lzma2/max
-SolidCompression=yes
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
 WizardStyle=modern
+CloseApplications=no
+#if NvDir != ""
+; The NVIDIA libraries are several gigabytes: split the setup into parts that fit a download (keep them together).
+DiskSpanning=yes
+DiskSliceSize=1900000000
+Compression=lzma2/normal
+SolidCompression=no
+LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=4
+#else
+Compression=lzma2/max
+SolidCompression=yes
+#endif
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -40,6 +66,8 @@ en.CompEngine=Engine (cameras, recognition, database)
 en.CompLan=Accept stations from the network (opens port 8750)
 en.Models=Installing AI models...
 en.Service=Starting the engine...
+en.NoNvidia=No NVIDIA driver was found on this computer. This setup is for NVIDIA graphics cards; use the standard setup otherwise. Continue anyway?
+en.WebView=Installing the browser component (WebView2)...
 ru.TypeSingle=Один ПК (движок и консоль на этом компьютере)
 ru.TypeServer=Сервер (движок и консоль; станции подключаются по сети)
 ru.TypeStation=Станция (только консоль; подключается к серверу)
@@ -48,6 +76,8 @@ ru.CompEngine=Движок (камеры, распознавание, база �
 ru.CompLan=Принимать станции из сети (открывает порт 8750)
 ru.Models=Установка моделей ИИ...
 ru.Service=Запуск движка...
+ru.NoNvidia=Драйвер NVIDIA на этом компьютере не найден. Эта установка предназначена для видеокарт NVIDIA; иначе используйте обычную установку. Продолжить?
+ru.WebView=Установка компонента WebView2...
 tr.TypeSingle=Tek PC (motor ve konsol bu bilgisayarda)
 tr.TypeServer=Sunucu (motor ve konsol; istasyonlar ağdan bağlanır)
 tr.TypeStation=İstasyon (yalnızca konsol; sunucuya bağlanır)
@@ -56,6 +86,8 @@ tr.CompEngine=Motor (kameralar, tanıma, veritabanı)
 tr.CompLan=Ağdaki istasyonları kabul et (8750 portunu açar)
 tr.Models=Yapay zekâ modelleri kuruluyor...
 tr.Service=Motor başlatılıyor...
+tr.NoNvidia=Bu bilgisayarda NVIDIA sürücüsü bulunamadı. Bu kurulum NVIDIA ekran kartları içindir; aksi halde standart kurulumu kullanın. Yine de devam edilsin mi?
+tr.WebView=Tarayıcı bileşeni (WebView2) kuruluyor...
 
 [Types]
 Name: "single"; Description: "{cm:TypeSingle}"
@@ -72,14 +104,28 @@ Name: "{commonappdata}\FaceRecognition"; Permissions: users-modify; Components: 
 
 [Files]
 Source: "..\console\src-tauri\target\release\face-recognition-console.exe"; DestDir: "{app}\console"; Components: console; Flags: ignoreversion
-Source: "..\dist\fr-engine\*"; DestDir: "{app}\engine"; Components: engine; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#EngineDir}\*"; DestDir: "{app}\engine"; Components: engine; Flags: ignoreversion recursesubdirs createallsubdirs
+#if NvDir != ""
+Source: "{#NvDir}\*.dll"; DestDir: "{app}\engine\nvidia"; Components: engine; Flags: ignoreversion
+#endif
+#ifexist "MicrosoftEdgeWebview2Setup.exe"
+Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: not WebView2Installed
+#endif
 Source: "service.ps1"; DestDir: "{app}"; Components: engine; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Face Recognition"; Filename: "{app}\console\face-recognition-console.exe"
 Name: "{autodesktop}\Face Recognition"; Filename: "{app}\console\face-recognition-console.exe"
 
+[InstallDelete]
+; Files from an older version must not linger next to the new ones.
+Type: filesandordirs; Name: "{app}\engine\_internal"
+Type: filesandordirs; Name: "{app}\engine\nvidia"
+
 [Run]
+#ifexist "MicrosoftEdgeWebview2Setup.exe"
+Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "{cm:WebView}"; Flags: waituntilterminated; Check: not WebView2Installed
+#endif
 ; The models are too large for the installer: put the models archive next to this setup file.
 ; Accepted names: fr-models.zip / sakcy-models.zip, and for Ultra fr-models-ultra.zip / sakcy-models-ultra-addon.zip.
 Filename: "{app}\engine\fr-engine.exe"; Parameters: "import-models ""{src}\fr-models.zip"""; StatusMsg: "{cm:Models}"; Flags: runhidden waituntilterminated; Components: engine; Check: FileExists(ExpandConstant('{src}\fr-models.zip'))
@@ -92,3 +138,37 @@ Filename: "{app}\console\face-recognition-console.exe"; Description: "{cm:Launch
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveEngine"; Components: engine
+
+[Code]
+function WebView2Installed: Boolean;
+var
+  v: String;
+begin
+  Result :=
+    (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')) or
+    (RegQueryStringValue(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0'));
+end;
+
+#if NvDir != ""
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if not FileExists(ExpandConstant('{sys}\nvidia-smi.exe')) and not FileExists(ExpandConstant('{sys}\nvcuda.dll')) then
+    Result := SuppressibleMsgBox(CustomMessage('NoNvidia'), mbConfirmation, MB_YESNO, IDYES) = IDYES;
+end;
+#endif
+
+// An upgrade must not find the engine running: stop it (and keep Windows from restarting it) before files are copied.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  rc: Integer;
+begin
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/Change /TN FaceRecognitionEngine /DISABLE', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN FaceRecognitionEngine', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM fr-engine.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM fr-engine-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM face-recognition-console.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Sleep(1000);
+  Result := '';
+end;

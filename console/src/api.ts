@@ -26,11 +26,16 @@ export interface Settings {
     event_cooldown_seconds: number; liveness_on_enroll: boolean; liveness_min: number; lookalike_similarity: number;
   };
   rules: { alert_unknown_everywhere: boolean; alert_sound: boolean };
+  storage: { retention_days: number };
 }
+export interface Attempt { provider: string; ok: boolean; detail: string }
+export interface ModelInfo { file: string | null; provider: string; report: Attempt[] }
 export interface EngineInfo {
   version: string; profile: string; active_profile: string; ready: boolean; error: string;
   hardware: { cpu: string; cores: number; gpu_name: string; gpu_vendor: string; vram_mb: number; providers: string[] };
-  models: { person: { file: string | null; provider: string }; face: { file: string | null; provider: string }; recognizers: { tag: string; provider: string }[]; liveness: boolean; flip_tta: boolean };
+  state: "loading" | "ready" | "error";
+  models: { person: ModelInfo; face: ModelInfo; recognizers: (ModelInfo & { tag: string })[]; liveness: boolean; flip_tta: boolean };
+  nvidia_runtime: { dir: string; loaded: string[]; failed: Record<string, string> };
   reembed: { running: boolean; done: number; total: number };
   cameras: { id: number; name: string; status: string; fps: number }[];
 }
@@ -63,6 +68,10 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   let res: Response;
   try { res = await fetch(getServer() + path, { ...init, headers, body }); }
   catch { throw new ApiError(0, "network"); }
+  if (res.status === 401 && token && path !== "/api/login") {
+    // The sign-in expired or the account was disabled: go back to the sign-in screen.
+    window.dispatchEvent(new Event("fr-signed-out"));
+  }
   if (!res.ok) {
     let detail: unknown = null;
     try { detail = (await res.json()).detail; } catch { /* no body */ }

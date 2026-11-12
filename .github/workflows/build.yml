@@ -10,17 +10,29 @@ on:
 permissions:
   contents: write
 
+env:
+  # NVIDIA build: the combination ONNX Runtime 1.22 is built and documented for (CUDA 12, cuDNN 9, TensorRT 10.9).
+  NV_PACKAGES: >-
+    nvidia-cuda-runtime-cu12==12.8.90 nvidia-cublas-cu12==12.8.4.1 nvidia-cufft-cu12==11.3.3.83
+    nvidia-cudnn-cu12==9.8.0.87 tensorrt-cu12-libs==10.9.0.34
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: ci-models, path: ci-models }
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - name: Engine tests
+      - name: Engine tests (logic, API, and the real chain with the CPU-profile models)
+        env:
+          FR_TEST_MODELS: ${{ github.workspace }}/ci-models
         run: |
           pip install -e "engine[cpu,dev]"
-          pytest engine
+          pytest engine -q -rs
+      - name: Engine self-test (CPU profile)
+        run: FR_DATA_DIR=$RUNNER_TEMP/fr FR_MODELS_DIR=$PWD/ci-models fr-engine selftest --profile cpu
       - uses: actions/setup-node@v4
         with: { node-version: 20, cache: npm, cache-dependency-path: console/package-lock.json }
       - name: Console build
@@ -29,8 +41,48 @@ jobs:
           npm ci
           npm run build
 
+  linux-server:
+    # The Docker images of the Linux server: build both, run them, and run the real chain inside.
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]'))
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: ci-models, path: ci-models }
+      - name: CPU image
+        run: |
+          docker build -q -f deploy/Dockerfile -t fr-engine:cpu .
+          docker run -d --name fr -p 8750:8750 -v $PWD/ci-models:/models fr-engine:cpu
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:8750/api/health && break; sleep 2; done
+          curl -sf http://127.0.0.1:8750/api/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8750/)" = 200
+          docker exec fr fr-engine selftest --profile cpu
+          docker rm -f fr
+      - name: NVIDIA image (built and checked here; this runner has no graphics card)
+        run: |
+          docker build -q -f deploy/Dockerfile.nvidia -t fr-engine:nvidia .
+          docker run --rm fr-engine:nvidia python3 - <<'EOF'
+          import ctypes, glob, subprocess, onnxruntime as ort
+          p = ort.get_available_providers(); print("providers:", p)
+          assert "TensorrtExecutionProvider" in p and "CUDAExecutionProvider" in p
+          for lib in ("libnvinfer.so.10", "libnvinfer_plugin.so.10", "libnvonnxparser.so.10", "libcudnn.so.9", "libcublas.so.12", "libcufft.so.11"):
+              ctypes.CDLL(lib); print("loads:", lib)
+          capi = glob.glob("/usr/local/lib/python3*/dist-packages/onnxruntime/capi")[0]
+          for so in ("libonnxruntime_providers_tensorrt.so", "libonnxruntime_providers_cuda.so"):
+              out = subprocess.run(["ldd", f"{capi}/{so}"], capture_output=True, text=True).stdout
+              missing = [l.strip() for l in out.splitlines() if "not found" in l]
+              print(so, "unresolved:", missing); assert not missing
+          EOF
+          docker run -d --name frn -p 8751:8750 -e FR_ASSUME_GPU=nvidia -v $PWD/ci-models:/models fr-engine:nvidia
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:8751/api/health && break; sleep 2; done
+          curl -sf http://127.0.0.1:8751/api/health
+          docker exec -e FR_ASSUME_GPU=nvidia frn fr-engine selftest --profile balanced || true
+          docker rm -f frn
+
   windows-setup:
-    # Windows minutes are expensive on private repositories: build the installer for tags and manual runs only.
     # A commit on main whose message contains [release] (or a manual run) builds the setup and publishes
     # it as release v<VERSION>, where the version is read from the VERSION file.
     if: >-
@@ -40,6 +92,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: ci-models, path: ci-models }
       - name: Read the version
         shell: pwsh
         run: echo "FR_VERSION=$((Get-Content VERSION -Raw).Trim())" >> $env:GITHUB_ENV
@@ -61,47 +115,63 @@ jobs:
         shell: pwsh
         run: |
           pip install "./engine[directml]" pyinstaller
-          pyinstaller --noconfirm --clean --name fr-engine --noconsole --onedir --distpath dist `
-            --icon console/src-tauri/icons/icon.ico `
-            --collect-all onnxruntime --collect-submodules uvicorn --collect-submodules websockets `
-            --collect-submodules fr_engine --add-data "console/dist;ui" engine/run_engine.py
+          pyinstaller --noconfirm --clean --distpath dist installer/fr-engine.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Smoke test the packaged engine
+      - name: Test the packaged engine with real models (CPU, then DirectML)
         shell: pwsh
         run: |
           $env:FR_DATA_DIR = "$PWD\smoke-data"
+          $env:FR_MODELS_DIR = "$PWD\ci-models"
+          $cli = "dist\fr-engine\fr-engine-cli.exe"
+          & $cli hardware
+          & $cli selftest --profile cpu --out selftest-cpu.json
+          if ($LASTEXITCODE -ne 0) { Write-Host "CPU self-test failed"; exit 1 }
+          # DirectML: this machine has no graphics card, so DirectML runs on Microsoft's software adapter.
+          # That still exercises the DirectML code path and the comparison against the CPU result.
+          $env:FR_ALLOW_SOFTWARE_GPU = "1"
+          & $cli selftest --profile light --out selftest-dml.json
+          $dml = Get-Content selftest-dml.json -Raw | ConvertFrom-Json
+          $face = $dml.models.'scrfd_10g.onnx'
+          Write-Host "DirectML result: provider=$($face.provider) ms=$($face.ms) attempts=$($face.attempts | ConvertTo-Json -Compress)"
+          if ($face.provider -ne "DmlExecutionProvider") { Write-Host "::warning::DirectML was not usable on this runner; see the attempts above" }
+          Remove-Item Env:\FR_ALLOW_SOFTWARE_GPU
+
+      - name: Smoke test the background engine
+        shell: pwsh
+        run: |
+          $env:FR_DATA_DIR = "$PWD\smoke-data2"
           $p = Start-Process dist\fr-engine\fr-engine.exe -ArgumentList "serve", "--port", "8751" -PassThru
           $ok = $false
           for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep 2
             try { if ((Invoke-RestMethod http://127.0.0.1:8751/api/health).ok) { $ok = $true; break } } catch {}
           }
-          if ($ok) {
-            $ui = (Invoke-WebRequest http://127.0.0.1:8751/ -UseBasicParsing).StatusCode
-            $hw = Invoke-RestMethod http://127.0.0.1:8751/api/bootstrap
-            Write-Host "health ok, console page $ui, needs_setup $($hw.needs_setup)"
-          }
+          if ($ok) { Write-Host "health ok, console page $((Invoke-WebRequest http://127.0.0.1:8751/ -UseBasicParsing).StatusCode)" }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          if (Test-Path smoke-data\engine.log) { Get-Content smoke-data\engine.log -Tail 30 }
+          if (Test-Path smoke-data2\engine.log) { Get-Content smoke-data2\engine.log -Tail 15 }
           if (-not $ok) { exit 1 }
 
       - name: Build the installer
         shell: pwsh
         run: |
+          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile installer\MicrosoftEdgeWebview2Setup.exe
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc installer\setup.iss
+          & $iscc /Q installer\setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist-installer
 
-      - name: Smoke test the installer (Single PC)
+      - name: Install it and test Single PC, the desktop window, and Server mode
         shell: pwsh
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
+          # The models archive next to the setup, exactly as a user would place it.
+          Compress-Archive -Path ci-models\person, ci-models\face, ci-models\rec, ci-models\spoof -DestinationPath dist-installer\fr-models.zip
           $setup = (Get-ChildItem dist-installer\*.exe)[0].FullName
           # -Wait would also wait for the engine the installer starts, so wait for the setup process only.
           $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -PassThru
-          if (-not $p.WaitForExit(240000)) { Get-Content install.log -Tail 60; Write-Host "setup did not finish"; exit 1 }
+          if (-not $p.WaitForExit(300000)) { Get-Content install.log -Tail 60; Write-Host "setup did not finish"; exit 1 }
           Write-Host "setup exit code $($p.ExitCode)"
           function Wait-Engine {
             for ($i = 0; $i -lt 40; $i++) {
@@ -113,21 +183,61 @@ jobs:
           $app = "$env:ProgramFiles\Face Recognition"
           $single = Wait-Engine
           $run = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run").FaceRecognitionEngine
-          Write-Host "single: engine answers=$single, console installed=$(Test-Path "$app\console\face-recognition-console.exe"), autostart=$run"
+          $models = Test-Path "$env:ProgramData\FaceRecognition\models\rec\lvface_s_int8.onnx"
+          Write-Host "single: engine answers=$single, console installed=$(Test-Path "$app\console\face-recognition-console.exe"), autostart=$run, models imported=$models"
+
+          # Sign in through the API and wait until the installed engine has loaded the models.
+          $login = Invoke-RestMethod http://127.0.0.1:8750/api/setup -Method Post -ContentType "application/json" -Body '{"username":"owner","password":"demo-pass-123","display_name":"Site Owner","site_mode":"hotel"}'
+          $h = @{ Authorization = "Bearer $($login.token)" }
+          $state = ""
+          for ($i = 0; $i -lt 60; $i++) { $state = (Invoke-RestMethod http://127.0.0.1:8750/api/status -Headers $h).state; if ($state -ne "loading") { break }; Start-Sleep 2 }
+          $eng = Invoke-RestMethod http://127.0.0.1:8750/api/engine -Headers $h
+          Write-Host "installed engine: state=$state profile=$($eng.active_profile) person=$($eng.models.person.file)/$($eng.models.person.provider) gpu='$($eng.hardware.gpu_name)'"
+
+          # The desktop window: open it, sign in with the keyboard, take pictures of the screen.
+          New-Item -ItemType Directory -Force shots | Out-Null
+          try { Set-DisplayResolution -Width 1600 -Height 900 -Force | Out-Null } catch { Write-Host "resolution unchanged" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD\shots\$name.png"); $g.Dispose(); $bmp.Dispose()
+          }
+          $console = Start-Process "$app\console\face-recognition-console.exe" -PassThru
+          Start-Sleep 15
+          try {
+            $ws = New-Object -ComObject WScript.Shell
+            $ws.AppActivate($console.Id) | Out-Null; Start-Sleep 1
+            Shot "console-1-sign-in"
+            [System.Windows.Forms.SendKeys]::SendWait("owner{TAB}demo-pass-123{ENTER}")
+            Start-Sleep 8
+            Shot "console-2-live"
+          } catch { Write-Host "::warning::could not take screen pictures: $_" }
+          $alive = -not $console.HasExited
+          Write-Host "desktop window: running=$alive title='$((Get-Process -Id $console.Id -ErrorAction SilentlyContinue).MainWindowTitle)'"
+          Stop-Process -Id $console.Id -Force -ErrorAction SilentlyContinue
+
           # Server mode: the same script the installer runs, with the engine as a startup task.
           powershell -NoProfile -ExecutionPolicy Bypass -File "$app\service.ps1" -Action install -Mode server -Exe "$app\engine\fr-engine.exe"
           $server = Wait-Engine
           $task = Get-ScheduledTask -TaskName FaceRecognitionEngine -ErrorAction SilentlyContinue
           Write-Host "server: engine answers=$server, task state=$($task.State)"
           powershell -NoProfile -ExecutionPolicy Bypass -File "$app\service.ps1" -Action remove
-          Get-Content "$env:ProgramData\FaceRecognition\service.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
-          if (-not ($single -and $run -and $server -and $task)) { Get-Content install.log -Tail 40; exit 1 }
+          Get-Content "$env:ProgramData\FaceRecognition\service.log" -ErrorAction SilentlyContinue | Select-Object -Last 30
+          Remove-Item dist-installer\fr-models.zip
+          if (-not ($single -and $run -and $models -and $server -and $task -and $alive -and $state -eq "ready")) { Get-Content install.log -Tail 40; exit 1 }
 
-      - uses: actions/upload-artifact@v4
-        continue-on-error: true   # the account's artifact storage may be full; the release below is what matters
+      - name: Keep the screen pictures (pre-release "ci-screens")
+        if: always()
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
         with:
-          name: FaceRecognition-Setup-${{ env.FR_VERSION }}
-          path: dist-installer/*.exe
+          tag_name: ci-screens
+          name: Build check pictures
+          prerelease: true
+          files: shots/*.png
+          body: Pictures of the installed desktop app taken by the build. Safe to delete.
 
       - name: Publish to the release
         uses: softprops/action-gh-release@v2
@@ -137,8 +247,135 @@ jobs:
           name: Face Recognition ${{ env.FR_VERSION }}
           files: dist-installer/*.exe
           body: |
-            Windows setup with three install types: Single PC, Server, Station.
+            Two Windows setups, each with three install types (Single PC, Server, Station):
 
-            The AI models are too large for the setup file. Put the models archive in the same folder as the
-            setup before running it. Accepted names: `fr-models.zip` or `sakcy-models.zip`, and for the Ultra
-            profile `fr-models-ultra.zip` or `sakcy-models-ultra-addon.zip`.
+            - `FaceRecognition-Setup-${{ env.FR_VERSION }}.exe`: any PC. Uses DirectML on AMD, Intel and NVIDIA cards, or the CPU.
+            - `FaceRecognition-Setup-NVIDIA-${{ env.FR_VERSION }}.exe` plus its `.bin` parts: NVIDIA cards, with TensorRT FP16.
+              Download the `.exe` and every `.bin` into the same folder.
+
+            The AI models are separate. Put the models archive in the same folder as the setup before running it.
+            Accepted names: `fr-models.zip` or `sakcy-models.zip`, and for the Ultra profile `fr-models-ultra.zip`
+            or `sakcy-models-ultra-addon.zip`.
+
+  windows-nvidia:
+    # The NVIDIA setup: the engine built on ONNX Runtime GPU, with CUDA, cuDNN and TensorRT shipped beside it.
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]'))
+    needs: windows-setup
+    runs-on: windows-latest
+    env:
+      WORK: C:\frbuild
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: ci-models, path: ci-models }
+      - name: Read the version
+        shell: pwsh
+        run: |
+          echo "FR_VERSION=$((Get-Content VERSION -Raw).Trim())" >> $env:GITHUB_ENV
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n="FreeGB";e={[math]::Round($_.Free/1GB,1)}}
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: console/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: console/src-tauri }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+
+      - name: Build the console (desktop app)
+        working-directory: console
+        run: |
+          npm ci
+          npx tauri build --no-bundle
+
+      - name: Build the engine (CUDA + TensorRT)
+        shell: pwsh
+        run: |
+          pip install "./engine[nvidia]" pyinstaller pefile
+          pyinstaller --noconfirm --clean --distpath "$env:WORK\dist" --workpath "$env:WORK\work" installer/fr-engine.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect the NVIDIA libraries
+        shell: pwsh
+        run: |
+          pip install --no-deps --no-cache-dir --only-binary=:all: --target "$env:WORK\pkgs" --extra-index-url https://pypi.nvidia.com $env:NV_PACKAGES.Split(" ")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force "$env:WORK\nvidia" | Out-Null
+          Get-ChildItem "$env:WORK\pkgs" -Recurse -Filter *.dll |
+            Where-Object { $_.Name -notin @("cufftw64_11.dll", "nvblas64_12.dll") } |
+            Move-Item -Destination "$env:WORK\nvidia"
+          Remove-Item "$env:WORK\pkgs" -Recurse -Force
+          Get-ChildItem "$env:WORK\nvidia" | Sort-Object Length -Descending | Format-Table Name, @{n="MB";e={[math]::Round($_.Length/1MB)}}
+          python installer\check_nvidia_bundle.py "$env:WORK\nvidia" "$env:WORK\dist\fr-engine\_internal\onnxruntime\capi"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Check that the GPU libraries load (this machine has no NVIDIA card)
+        shell: pwsh
+        run: |
+          $env:FR_DATA_DIR = "$PWD\smoke-data"
+          $env:FR_MODELS_DIR = "$PWD\ci-models"
+          $env:FR_NVIDIA_DIR = "$env:WORK\nvidia"
+          $env:FR_ASSUME_GPU = "nvidia"
+          $cli = "$env:WORK\dist\fr-engine\fr-engine-cli.exe"
+          & $cli selftest --profile balanced --out selftest-nvidia.json
+          $r = Get-Content selftest-nvidia.json -Raw | ConvertFrom-Json
+          Write-Host "providers: $($r.hardware.providers -join ', ')"
+          Write-Host "libraries loaded: $($r.nvidia_runtime.loaded -join ', ')"
+          Write-Host "libraries failed: $($r.nvidia_runtime.failed | ConvertTo-Json -Compress)"
+          $face = $r.models.'scrfd_10g.onnx'
+          $face.attempts | ForEach-Object { Write-Host "  $($_.provider): ok=$($_.ok) $($_.detail)" }
+          $bad = @()
+          if ($r.hardware.providers -notcontains "TensorrtExecutionProvider") { $bad += "TensorRT provider is not in this ONNX Runtime build" }
+          if ($r.hardware.providers -notcontains "CUDAExecutionProvider") { $bad += "CUDA provider is not in this ONNX Runtime build" }
+          $r.nvidia_runtime.failed.PSObject.Properties | ForEach-Object {
+            if ($_.Value -match "126|not be found|file missing") { $bad += "library $($_.Name) cannot be loaded: $($_.Value)" }
+            else { Write-Host "::warning::$($_.Name): $($_.Value)" }
+          }
+          # Without a card the providers must fail because no GPU is present, never because a file is missing.
+          $missing = $face.attempts | Where-Object { $_.detail -match "error 126|error 127|could not be found|cannot find|No such file" }
+          if ($missing) { $bad += "a GPU provider failed because of a missing library" }
+          if ($face.provider -ne "CPUExecutionProvider") { $bad += "expected the CPU fallback on a machine without a graphics card" }
+          if ($bad) { $bad | ForEach-Object { Write-Host "PROBLEM: $_" }; exit 1 }
+
+      - name: Build the installer (in parts)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile installer\MicrosoftEdgeWebview2Setup.exe
+          $env:FR_ENGINE_DIR = "$env:WORK\dist\fr-engine"
+          $env:FR_NVIDIA_DIR = "$env:WORK\nvidia"
+          $env:FR_OUT_DIR = "$env:WORK\out"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q installer\setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem "$env:WORK\out" | Format-Table Name, @{n="MB";e={[math]::Round($_.Length/1MB)}}
+          $big = Get-ChildItem "$env:WORK\out" | Where-Object { $_.Length -ge 2147483648 }
+          if ($big) { Write-Host "a part is too large for a release download"; exit 1 }
+
+      - name: Install it and check the result
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          $setup = (Get-ChildItem "$env:WORK\out\*.exe")[0].FullName
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -PassThru
+          if (-not $p.WaitForExit(1200000)) { Get-Content install.log -Tail 60; Write-Host "setup did not finish"; exit 1 }
+          Write-Host "setup exit code $($p.ExitCode)"
+          $app = "$env:ProgramFiles\Face Recognition"
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 2
+            try { if ((Invoke-RestMethod http://127.0.0.1:8750/api/health).ok) { $ok = $true; break } } catch {}
+          }
+          $libs = (Get-ChildItem "$app\engine\nvidia\*.dll").Count
+          Write-Host "installed: engine answers=$ok, NVIDIA libraries=$libs, TensorRT=$(Test-Path "$app\engine\nvidia\nvinfer_10.dll")"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$app\service.ps1" -Action remove
+          if (-not ($ok -and $libs -ge 16)) { Get-Content install.log -Tail 40; exit 1 }
+
+      - name: Publish to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.FR_VERSION }}
+          files: |
+            C:/frbuild/out/*.exe
+            C:/frbuild/out/*.bin

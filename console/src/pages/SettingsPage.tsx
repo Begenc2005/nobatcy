@@ -85,6 +85,11 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
             </div>
             <Switch label={t("set.alert_sound")} checked={s.rules.alert_sound} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_sound: v } })} />
             <Switch label={t("set.alert_unknown")} checked={s.rules.alert_unknown_everywhere} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_unknown_everywhere: v } })} />
+            <Field label={t("set.retention")}>
+              <input className="input mono" type="number" min={1} max={3650} disabled={!edit} value={s.storage?.retention_days ?? 30}
+                onChange={(e) => setS({ ...s, storage: { retention_days: Number(e.target.value) || 30 } })}
+                onBlur={() => edit && save(s)} />
+            </Field>
           </section>
         </div>
       )}
@@ -142,13 +147,30 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
                   <dt>ONNX Runtime</dt><dd className="mono tiny">{eng.hardware.providers.map((p) => p.replace("ExecutionProvider", "")).join(" · ")}</dd>
                 </dl>
               </section>
-              <section className="glass panel col" style={{ flex: "1 1 320px" }}>
+              <section className="glass panel col" style={{ flex: "2 1 420px" }}>
                 <h2 style={{ fontSize: 18 }}>{t("eng.models")}</h2>
-                <dl className="kv">
-                  <dt>{t("eng.person_model")}</dt><dd className="mono tiny">{eng.models.person.file ?? "–"} · {eng.models.person.provider}</dd>
-                  <dt>{t("eng.face_model")}</dt><dd className="mono tiny">{eng.models.face.file ?? "–"} · {eng.models.face.provider}</dd>
-                  <dt>{t("eng.rec_models")}</dt><dd className="mono tiny">{eng.models.recognizers.map((r) => `${r.tag} · ${r.provider}`).join("\n") || "–"}</dd>
-                </dl>
+                {[{ label: t("eng.person_model"), m: eng.models.person }, { label: t("eng.face_model"), m: eng.models.face },
+                  ...eng.models.recognizers.map((r) => ({ label: t("eng.rec_models"), m: r }))].map(({ label, m }, i) => (
+                  <div key={i} className="well col" style={{ padding: "12px 14px", gap: 6 }}>
+                    <div className="row between wrap">
+                      <span className="small"><b>{label}</b> <span className="mono tiny mute">{m.file ?? "–"}</span></span>
+                      {m.provider && <span className="chip mono">{m.provider}</span>}
+                    </div>
+                    {m.report.filter((a) => !a.ok || a.detail).map((a, k) => (
+                      <div key={k} className="tiny mute" style={{ overflowWrap: "anywhere" }}>
+                        <b style={{ color: a.ok ? "var(--accent)" : "var(--signal)" }}>
+                          {a.provider.replace("ExecutionProvider", "")}: {t(a.ok ? "eng.path_ok" : "eng.path_failed")}
+                        </b>{a.detail ? ` · ${a.detail.slice(0, 260)}` : ""}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {eng.nvidia_runtime.dir && (
+                  <p className="tiny mute">
+                    {t("eng.nvidia_libs")}: {eng.nvidia_runtime.loaded.length} ✓
+                    {Object.keys(eng.nvidia_runtime.failed).length > 0 && ` · ${Object.entries(eng.nvidia_runtime.failed).map(([k, v]) => `${k}: ${v}`).join("; ")}`}
+                  </p>
+                )}
               </section>
             </div>
           )}

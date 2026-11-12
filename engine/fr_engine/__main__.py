@@ -32,6 +32,57 @@ def import_models(zip_path: Path, models_dir: Path) -> int:
     return n
 
 
+def selftest(paths: Paths, profile: str = "auto", runs: int = 5) -> dict:
+    """Load every model of a profile on the strongest available hardware path and time it."""
+    import time
+
+    import numpy as np
+
+    from . import hardware, models, nvidia_runtime
+
+    hw = hardware.detect()
+    active = hardware.auto_profile(hw) if profile == "auto" else profile
+    files = hardware.resolve(active, paths.models_dir)
+    chain = hardware.provider_chain(hw, active, paths.data_dir / "trt_cache")
+    out: dict = {"ok": False, "hardware": hw.to_dict(), "nvidia_runtime": nvidia_runtime.STATUS, "profile": active,
+                 "provider_chain": [c if isinstance(c, str) else c[0] for c in chain], "files": files, "models": {}}
+    complete = bool(files["person"] and files["face"] and files["recognizers"])
+    if not complete:
+        out["error"] = f"some models of this profile are missing in {paths.models_dir}"
+    rng = np.random.default_rng(1)
+    frame = rng.integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+    crop = rng.integers(0, 255, (112, 112, 3), dtype=np.uint8)
+
+    def timed(name: str, build, call) -> None:
+        entry: dict = {}
+        out["models"][name] = entry
+        try:
+            t0 = time.time()
+            obj = build()
+            entry["load_seconds"] = round(time.time() - t0, 1)
+            entry["provider"] = obj.sess.get_providers()[0]
+            call(obj)  # warm-up
+            t0 = time.time()
+            for _ in range(max(1, runs)):
+                call(obj)
+            entry["ms"] = round(1000 * (time.time() - t0) / max(1, runs), 1)
+        except Exception as exc:  # noqa: BLE001 - report it, keep testing the rest
+            entry["error"] = str(exc)[-400:]
+        entry["attempts"] = models.REPORT.get(name, [])
+
+    md = paths.models_dir
+    if files["person"]:
+        timed(Path(files["person"]).name, lambda: models.PersonDetector(md / files["person"], chain), lambda m: m(frame))
+    if files["face"]:
+        timed(Path(files["face"]).name, lambda: models.FaceDetector(md / files["face"], chain),
+              lambda m: m(frame[:640, :640], 0.5, 640))
+    for r in files["recognizers"]:
+        timed(Path(r).name, lambda r=r: models.Embedder(md / r, chain), lambda m: m.embed([crop]))
+    out["complete"] = complete
+    out["ok"] = bool(out["models"]) and all("error" not in e for e in out["models"].values())
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fr-engine")
     ap.add_argument("--data", help="data directory (database, keys, caches)")
@@ -46,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("zip")
     r = sub.add_parser("reset-password", help="set a new password for an account")
     r.add_argument("username")
+    t = sub.add_parser("selftest", help="load the models, time them and report which hardware path each one uses")
+    t.add_argument("--profile", default="auto", choices=["auto", "cpu", "light", "balanced", "ultra"])
+    t.add_argument("--runs", type=int, default=5)
+    t.add_argument("--out", help="also write the report to this file")
     args = ap.parse_args(argv)
 
     if args.data:
@@ -66,6 +121,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"hardware": hw.to_dict(), "auto_profile": hardware.auto_profile(hw),
                           "models_dir": str(paths.models_dir)}, indent=2))
         return 0
+    if args.cmd == "selftest":
+        report = selftest(paths, args.profile, args.runs)
+        text = json.dumps(report, indent=2)
+        print(text)
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+        return 0 if report["ok"] else 1
     if args.cmd == "import-models":
         print(f"{import_models(Path(args.zip), paths.models_dir)} model files copied to {paths.models_dir}")
         return 0

@@ -52,6 +52,35 @@ def test_quality_weights_frames():
     assert vote(frames).person_id == 1
 
 
+def test_identity_swap_resets_the_vote():
+    """Two people cross and the tracker swaps their numbers: the name must not stick to the wrong person."""
+    tv = TrackVote()
+    for _ in range(12):
+        tv.add(0.8, Match(1, 0.62, 2, 0.1, [(1, 0.62), (2, 0.1)]), CFG)
+    assert tv.decide(CFG).person_id == 1
+    # one odd frame alone changes nothing
+    assert tv.add(0.8, Match(2, 0.6, 1, 0.1, [(2, 0.6), (1, 0.1)]), CFG) is False
+    assert tv.decide(CFG).person_id == 1 and tv.due(0.0, CFG)
+    # the second contradicting frame drops the old evidence
+    assert tv.add(0.8, Match(2, 0.6, 1, 0.1, [(2, 0.6), (1, 0.1)]), CFG) is True
+    assert tv.decide(CFG).state == ANALYZING
+    tv.add(0.8, Match(2, 0.6, 1, 0.1, [(2, 0.6), (1, 0.1)]), CFG)
+    d = tv.decide(CFG)
+    assert d.state == RECOGNIZED and d.person_id == 2
+
+
+def test_sharp_later_frames_outvote_early_poor_ones():
+    """Someone walks towards the camera: far, weak frames first, clear ones later."""
+    tv = TrackVote()
+    for _ in range(5):
+        tv.add(0.36, Match(1, 0.30, None, 0, [(1, 0.30)]), CFG)
+    assert tv.decide(CFG).state == ANALYZING
+    for _ in range(10):
+        tv.add(0.85, Match(1, 0.60, None, 0, [(1, 0.60)]), CFG)
+    d = tv.decide(CFG)
+    assert d.state == RECOGNIZED and d.score > 0.55
+
+
 def test_recognized_is_rechecked_every_two_seconds():
     tv = TrackVote()
     for _ in range(3):

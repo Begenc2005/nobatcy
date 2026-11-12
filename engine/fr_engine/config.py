@@ -72,9 +72,15 @@ class RuleSettings(BaseModel):
     alert_sound: bool = True
 
 
+class StorageSettings(BaseModel):
+    # Events (with their encrypted snapshots) older than this are deleted automatically.
+    retention_days: int = Field(30, ge=1, le=3650)
+
+
 class Settings(BaseModel):
     site_mode: SiteMode = "hotel"
     profile: Profile = "auto"
     detection: DetectionSettings = DetectionSettings()
     recognition: RecognitionSettings = RecognitionSettings()
     rules: RuleSettings = RuleSettings()
+    storage: StorageSettings = StorageSettings()

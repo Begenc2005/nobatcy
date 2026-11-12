@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ApiError, imageUrl, type Role, type Settings, type User } from "./api";
 import type { Lang } from "./i18n";
 
@@ -107,13 +108,22 @@ export function Field({ label, children, hint }: { label: string; children: Reac
 }
 
 export function Modal({ title, onClose, children, wide, footer }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Escape closes only the dialog on top.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const all = document.querySelectorAll(".scrim");
+      if (all[all.length - 1] === node.current) { e.stopPropagation(); close.current(); }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+  }, []);
+  const node = useRef<HTMLDivElement>(null);
+  // Rendered at the top of the page: a dialog opened from inside another dialog must not be trapped in its box.
+  return createPortal(
+    <div className="scrim" ref={node} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal glass${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="row between">
           <h2 style={{ fontSize: 22 }}>{title}</h2>
@@ -122,7 +132,8 @@ export function Modal({ title, onClose, children, wide, footer }: { title: strin
         {children}
         {footer && <div className="row wrap" style={{ justifyContent: "flex-end" }}>{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

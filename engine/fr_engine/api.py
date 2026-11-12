@@ -5,7 +5,7 @@ import asyncio
 import hashlib
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import cv2
@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select
 
 from . import __version__, mrz
@@ -64,6 +64,14 @@ class PersonIn(BaseModel):
     notes: str = ""
     allowed_zones: list[int] = []
     valid_until: datetime | None = None
+
+    @field_validator("valid_until")
+    @classmethod
+    def _to_utc(cls, v: datetime | None) -> datetime | None:
+        # The console sends local time with its offset; everything is stored and compared in UTC.
+        if v is not None and v.tzinfo is not None:
+            v = v.astimezone(timezone.utc).replace(tzinfo=None)
+        return v
 
 
 class CameraIn(BaseModel):
@@ -118,7 +126,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         d = {"id": p.id, "full_name": p.full_name, "category": p.category, "watchlist": p.watchlist,
              "doc_number": p.doc_number, "nationality": p.nationality, "birth_date": p.birth_date,
              "sex": p.sex, "room": p.room, "notes": p.notes, "allowed_zones": p.allowed_zones or [],
-             "valid_until": p.valid_until.isoformat() if p.valid_until else None,
+             "valid_until": p.valid_until.isoformat() + "Z" if p.valid_until else None,
              "created_at": p.created_at.isoformat() + "Z"}
         if samples:
             d["samples"] = [{"id": s.id, "quality": round(s.quality, 3), "source": s.source,
@@ -157,6 +165,11 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     def bootstrap(db=Depends(db_dep)):
         n = db.scalar(select(func.count()).select_from(User)) or 0
         return {"needs_setup": n == 0, "version": __version__, "site_mode": core.settings.site_mode}
+
+    @app.get("/api/status")
+    def status(user: User = Depends(viewer)):
+        return {"state": core.state, "error": core.model_error, "reembed": core.reembed_state,
+                "profile": core.active_profile}
 
     @app.post("/api/setup")
     def setup(body: SetupIn, db=Depends(db_dep)):
@@ -508,20 +521,30 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
 
     @app.get("/api/engine")
     def engine(user: User = Depends(viewer)):
-        def prov(m):
-            return m.sess.get_providers()[0].replace("ExecutionProvider", "") if m else ""
+        from . import models as m
+        from . import nvidia_runtime
+
+        def info(obj, file):
+            name = Path(file).name if file else ""
+            return {"file": file, "provider": obj.sess.get_providers()[0].replace("ExecutionProvider", "") if obj else "",
+                    "report": m.REPORT.get(name, [])}
+
+        files = core.model_files
+        recs = files.get("recognizers") or []
         return {
             "version": __version__, "hardware": core.hw.to_dict(), "profile": core.settings.profile,
-            "active_profile": core.active_profile, "ready": core.ready, "error": core.model_error,
+            "active_profile": core.active_profile, "ready": core.ready, "state": core.state, "error": core.model_error,
             "models": {
-                "person": {"file": core.model_files.get("person"), "provider": prov(core.person)},
-                "face": {"file": core.model_files.get("face"), "provider": prov(core.face)},
-                "recognizers": [{"tag": e.tag, "provider": prov(e)} for e in core.embedders],
+                "person": info(core.person, files.get("person")),
+                "face": info(core.face, files.get("face")),
+                "recognizers": [{**info(e, recs[i] if i < len(recs) else ""), "tag": e.tag}
+                                for i, e in enumerate(core.embedders)],
                 "liveness": bool(core.spoof), "flip_tta": core.flip_tta,
             },
+            "nvidia_runtime": nvidia_runtime.STATUS,
             "reembed": core.reembed_state,
             "cameras": [{"id": w.id, "name": w.name, "status": w.status, "fps": round(w.fps, 1)}
-                        for w in core.workers.values()],
+                        for w in list(core.workers.values())],
         }
 
     @app.get("/api/engine/gallery-check")
@@ -585,7 +608,8 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
                 if time.time() - tick > 2.0:
                     tick = time.time()
                     stats = await asyncio.to_thread(core.stats)
-                    await ws.send_json({"type": "stats", "stats": stats, "reembed": core.reembed_state})
+                    await ws.send_json({"type": "stats", "stats": stats, "reembed": core.reembed_state,
+                                        "state": core.state, "error": core.model_error})
                 await asyncio.sleep(0.25)
         except Exception:  # noqa: BLE001
             pass

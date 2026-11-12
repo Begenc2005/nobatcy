@@ -87,7 +87,7 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
               </>
             )}
             <Field label={t("auth.username")}>
-              <input className="input" required minLength={3} autoComplete="username" value={form.username} onChange={set("username")} />
+              <input className="input" required minLength={3} autoFocus={state === "login"} autoComplete="username" value={form.username} onChange={set("username")} />
             </Field>
             <Field label={t("auth.password")}>
               <input className="input" type="password" required autoComplete={state === "setup" ? "new-password" : "current-password"}
