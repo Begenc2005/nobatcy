@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -48,7 +49,10 @@ def native_stderr():
                     os.dup2(null, 2)
                     os.close(null)
                 tmp.seek(0)
-                box["text"] = tmp.read().decode(errors="replace").strip()[-700:]
+                raw = tmp.read()
+                wide = raw.count(b"\x00") > len(raw) // 4  # Windows libraries may write UTF-16
+                text = raw.decode("utf-16-le" if wide else "utf-8", errors="replace")
+                box["text"] = re.sub(r"\x1b\[[0-9;]*m", "", text).strip()[-700:]
                 tmp.close()
             except Exception:  # noqa: BLE001
                 pass

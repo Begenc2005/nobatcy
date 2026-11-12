@@ -146,6 +146,13 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
                   <dt>CPU</dt><dd>{t("eng.cores", { n: eng.hardware.cores })}</dd>
                   <dt>ONNX Runtime</dt><dd className="mono tiny">{eng.hardware.providers.map((p) => p.replace("ExecutionProvider", "")).join(" · ")}</dd>
                 </dl>
+                {eng.provider_tests.map((a, k) => (
+                  <div key={k} className="tiny mute" style={{ overflowWrap: "anywhere" }}>
+                    <b style={{ color: a.ok ? "var(--accent)" : "var(--signal)" }}>
+                      {a.provider.replace("ExecutionProvider", "")}: {t(a.ok ? "eng.path_ok" : "eng.path_failed")}
+                    </b>{a.detail ? ` · ${a.detail.replace(/\u001b\[[0-9;]*m/g, "").slice(-240)}` : ""}
+                  </div>
+                ))}
               </section>
               <section className="glass panel col" style={{ flex: "2 1 420px" }}>
                 <h2 style={{ fontSize: 18 }}>{t("eng.models")}</h2>

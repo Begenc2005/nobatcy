@@ -68,7 +68,7 @@ jobs:
         run: |
           docker build --progress=plain -f deploy/Dockerfile.nvidia -t fr-engine:nvidia . 2>&1 | grep -v "^#[0-9]* \(sha256\|extracting\|[0-9.]* *\(Downloading\|Collecting\)\)" | tail -60
           docker image inspect fr-engine:nvidia --format 'image size: {{.Size}}' 
-          docker run --rm fr-engine:nvidia python3 - <<'EOF'
+          docker run --rm -i fr-engine:nvidia python3 - <<'EOF'
           import ctypes, glob, subprocess, onnxruntime as ort
           p = ort.get_available_providers(); print("providers:", p)
           assert "TensorrtExecutionProvider" in p and "CUDAExecutionProvider" in p
@@ -80,11 +80,35 @@ jobs:
               missing = [l.strip() for l in out.splitlines() if "not found" in l]
               print(so, "unresolved:", missing); assert not missing
           EOF
+          # Started as if a card were present: the GPU providers must be tried in a child process, found
+          # unusable, and the engine must come up on the CPU instead of crashing.
           docker run -d --name frn -p 8751:8750 -e FR_ASSUME_GPU=nvidia -v $PWD/ci-models:/models fr-engine:nvidia
-          for i in $(seq 1 40); do curl -sf http://127.0.0.1:8751/api/health && break; sleep 2; done
-          curl -sf http://127.0.0.1:8751/api/health
-          docker exec -e FR_ASSUME_GPU=nvidia frn fr-engine selftest --profile balanced || true
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8751/api/health && break; sleep 2; done
+          curl -sf http://127.0.0.1:8751/api/health || { docker logs frn | tail -40; exit 1; }
+          docker exec -e FR_ASSUME_GPU=nvidia frn fr-engine selftest --profile balanced | tee selftest.json
+          python3 -c "import json; r = json.load(open('selftest.json')); print([(t['provider'], t['ok'], t['detail'][-160:]) for t in r['provider_tests']]); assert r['ok'] and r['provider_chain'] == ['CPUExecutionProvider']"
           docker rm -f frn
+
+  nvidia-diagnosis:
+    # Only on request ([nvdiag] in the commit message): why a GPU provider does not load on this machine.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[nvdiag]')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Diagnose
+        shell: pwsh
+        run: |
+          pip install -q "./engine[nvidia]"
+          pip install -q --no-deps --no-cache-dir --only-binary=:all: --target C:\nvpkgs --extra-index-url https://pypi.nvidia.com $env:NV_PACKAGES.Split(" ")
+          New-Item -ItemType Directory -Force C:\nv | Out-Null
+          Get-ChildItem C:\nvpkgs -Recurse -Filter *.dll | Move-Item -Destination C:\nv
+          Write-Host "===== plain ====="
+          python installer\nvidia_diag.py C:\nv
+          Write-Host "===== with onnxruntime.preload_dlls ====="
+          $env:DIAG_ORT_PRELOAD = "1"
+          python installer\nvidia_diag.py C:\nv
 
   windows-setup:
     # A commit on main whose message contains [release] (or a manual run) builds the setup and publishes
@@ -161,6 +185,7 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile installer\MicrosoftEdgeWebview2Setup.exe
+          Invoke-WebRequest "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile installer\vc_redist.x64.exe
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc /Q installer\setup.iss
@@ -331,7 +356,7 @@ jobs:
           Write-Host "libraries loaded: $($r.nvidia_runtime.loaded -join ', ')"
           Write-Host "libraries failed: $($r.nvidia_runtime.failed | ConvertTo-Json -Compress)"
           $face = $r.models.'scrfd_10g.onnx'
-          $face.attempts | ForEach-Object { Write-Host "  $($_.provider): ok=$($_.ok) $($_.detail)" }
+          $r.provider_tests | ForEach-Object { Write-Host "  test of $($_.provider): ok=$($_.ok) $($_.detail)" }
           $bad = @()
           if ($r.hardware.providers -notcontains "TensorrtExecutionProvider") { $bad += "TensorRT provider is not in this ONNX Runtime build" }
           if ($r.hardware.providers -notcontains "CUDAExecutionProvider") { $bad += "CUDA provider is not in this ONNX Runtime build" }
@@ -340,7 +365,7 @@ jobs:
             else { Write-Host "::warning::$($_.Name): $($_.Value)" }
           }
           # Without a card the providers must fail because no GPU is present, never because a file is missing.
-          $missing = $face.attempts | Where-Object { $_.detail -match "error 126|error 127|could not be found|cannot find|No such file" }
+          $missing = $r.provider_tests | Where-Object { $_.detail -match "error 126|error 127|could not be found|cannot find|No such file" }
           if ($missing) { $bad += "a GPU provider failed because of a missing library" }
           if ($face.provider -ne "CPUExecutionProvider") { $bad += "expected the CPU fallback on a machine without a graphics card" }
           if ($bad) { $bad | ForEach-Object { Write-Host "PROBLEM: $_" }; exit 1 }
@@ -349,6 +374,7 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile installer\MicrosoftEdgeWebview2Setup.exe
+          Invoke-WebRequest "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile installer\vc_redist.x64.exe
           $env:FR_ENGINE_DIR = "$env:WORK\dist\fr-engine"
           $env:FR_NVIDIA_DIR = "$env:WORK\nvidia"
           $env:FR_OUT_DIR = "$env:WORK\out"

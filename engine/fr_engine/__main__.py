@@ -44,8 +44,11 @@ def selftest(paths: Paths, profile: str = "auto", runs: int = 5) -> dict:
     active = hardware.auto_profile(hw) if profile == "auto" else profile
     files = hardware.resolve(active, paths.models_dir)
     chain = hardware.provider_chain(hw, active, paths.data_dir / "trt_cache")
+    from . import probe
+
     out: dict = {"ok": False, "hardware": hw.to_dict(), "nvidia_runtime": nvidia_runtime.STATUS, "profile": active,
-                 "provider_chain": [c if isinstance(c, str) else c[0] for c in chain], "files": files, "models": {}}
+                 "provider_chain": [c if isinstance(c, str) else c[0] for c in chain],
+                 "provider_tests": list(probe.RESULTS.values()), "files": files, "models": {}}
     complete = bool(files["person"] and files["face"] and files["recognizers"])
     if not complete:
         out["error"] = f"some models of this profile are missing in {paths.models_dir}"
@@ -97,12 +100,20 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("zip")
     r = sub.add_parser("reset-password", help="set a new password for an account")
     r.add_argument("username")
+    pr = sub.add_parser("probe", help=argparse.SUPPRESS)  # internal: one provider, in a process of its own
+    pr.add_argument("name")
+    pr.add_argument("options")
+    pr.add_argument("out")
     t = sub.add_parser("selftest", help="load the models, time them and report which hardware path each one uses")
     t.add_argument("--profile", default="auto", choices=["auto", "cpu", "light", "balanced", "ultra"])
     t.add_argument("--runs", type=int, default=5)
     t.add_argument("--out", help="also write the report to this file")
     args = ap.parse_args(argv)
 
+    if args.cmd == "probe":
+        from . import probe
+
+        return probe.run_child(args.name, json.loads(args.options), args.out)
     if args.data:
         os.environ["FR_DATA_DIR"] = args.data
     if args.models:

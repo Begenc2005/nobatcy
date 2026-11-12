@@ -154,8 +154,12 @@ def provider_chain(hw: Hardware, profile: str, cache_dir: Path) -> list:
                 chain.append(("DmlExecutionProvider", {"device_id": 0}))
             elif os.environ.get("FR_ALLOW_SOFTWARE_GPU") == "1":
                 chain.append(("DmlExecutionProvider", {"device_id": 0}))  # software renderer, for tests only
-    chain.append("CPUExecutionProvider")
-    return chain
+    # Leave out any GPU provider that fails (or crashes) on a tiny model in a separate process.
+    from . import probe
+
+    usable = [entry for entry in chain if probe.check(entry[0], entry[1])["ok"]]
+    usable.append("CPUExecutionProvider")
+    return usable
 
 
 def resolve(profile: str, models_dir: Path) -> dict:

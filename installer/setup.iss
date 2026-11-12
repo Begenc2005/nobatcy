@@ -68,6 +68,7 @@ en.Models=Installing AI models...
 en.Service=Starting the engine...
 en.NoNvidia=No NVIDIA driver was found on this computer. This setup is for NVIDIA graphics cards; use the standard setup otherwise. Continue anyway?
 en.WebView=Installing the browser component (WebView2)...
+en.Runtime=Installing the Microsoft C++ runtime...
 ru.TypeSingle=Один ПК (движок и консоль на этом компьютере)
 ru.TypeServer=Сервер (движок и консоль; станции подключаются по сети)
 ru.TypeStation=Станция (только консоль; подключается к серверу)
@@ -78,6 +79,7 @@ ru.Models=Установка моделей ИИ...
 ru.Service=Запуск движка...
 ru.NoNvidia=Драйвер NVIDIA на этом компьютере не найден. Эта установка предназначена для видеокарт NVIDIA; иначе используйте обычную установку. Продолжить?
 ru.WebView=Установка компонента WebView2...
+ru.Runtime=Установка среды выполнения Microsoft C++...
 tr.TypeSingle=Tek PC (motor ve konsol bu bilgisayarda)
 tr.TypeServer=Sunucu (motor ve konsol; istasyonlar ağdan bağlanır)
 tr.TypeStation=İstasyon (yalnızca konsol; sunucuya bağlanır)
@@ -88,6 +90,7 @@ tr.Models=Yapay zekâ modelleri kuruluyor...
 tr.Service=Motor başlatılıyor...
 tr.NoNvidia=Bu bilgisayarda NVIDIA sürücüsü bulunamadı. Bu kurulum NVIDIA ekran kartları içindir; aksi halde standart kurulumu kullanın. Yine de devam edilsin mi?
 tr.WebView=Tarayıcı bileşeni (WebView2) kuruluyor...
+tr.Runtime=Microsoft C++ çalışma zamanı kuruluyor...
 
 [Types]
 Name: "single"; Description: "{cm:TypeSingle}"
@@ -111,6 +114,9 @@ Source: "{#NvDir}\*.dll"; DestDir: "{app}\engine\nvidia"; Components: engine; Fl
 #ifexist "MicrosoftEdgeWebview2Setup.exe"
 Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: not WebView2Installed
 #endif
+#ifexist "vc_redist.x64.exe"
+Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: engine
+#endif
 Source: "service.ps1"; DestDir: "{app}"; Components: engine; Flags: ignoreversion
 
 [Icons]
@@ -123,6 +129,10 @@ Type: filesandordirs; Name: "{app}\engine\_internal"
 Type: filesandordirs; Name: "{app}\engine\nvidia"
 
 [Run]
+#ifexist "vc_redist.x64.exe"
+; The engine's libraries (and the NVIDIA ones in particular) need the current Microsoft C++ runtime.
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "{cm:Runtime}"; Flags: waituntilterminated; Components: engine
+#endif
 #ifexist "MicrosoftEdgeWebview2Setup.exe"
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "{cm:WebView}"; Flags: waituntilterminated; Check: not WebView2Installed
 #endif

@@ -36,6 +36,7 @@ export interface EngineInfo {
   state: "loading" | "ready" | "error";
   models: { person: ModelInfo; face: ModelInfo; recognizers: (ModelInfo & { tag: string })[]; liveness: boolean; flip_tta: boolean };
   nvidia_runtime: { dir: string; loaded: string[]; failed: Record<string, string> };
+  provider_tests: Attempt[];
   reembed: { running: boolean; done: number; total: number };
   cameras: { id: number; name: string; status: string; fps: number }[];
 }

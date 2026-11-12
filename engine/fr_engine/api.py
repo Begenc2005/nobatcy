@@ -522,7 +522,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     @app.get("/api/engine")
     def engine(user: User = Depends(viewer)):
         from . import models as m
-        from . import nvidia_runtime
+        from . import nvidia_runtime, probe
 
         def info(obj, file):
             name = Path(file).name if file else ""
@@ -542,6 +542,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
                 "liveness": bool(core.spoof), "flip_tta": core.flip_tta,
             },
             "nvidia_runtime": nvidia_runtime.STATUS,
+            "provider_tests": list(probe.RESULTS.values()),
             "reembed": core.reembed_state,
             "cameras": [{"id": w.id, "name": w.name, "status": w.status, "fps": round(w.fps, 1)}
                         for w in list(core.workers.values())],
