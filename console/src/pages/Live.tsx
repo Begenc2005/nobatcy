@@ -164,7 +164,7 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
         ))}
 
         {can("admin") && (
-          <section className="glass panel col" style={{ flex: "2 1 380px", minWidth: 0, justifyContent: "space-between" }} aria-label={t("live.enroll_title")}>
+          <section className="glass panel col" style={{ flex: "2 1 380px", minWidth: 0, gap: 16 }} aria-label={t("live.enroll_title")}>
             <div className="col" style={{ gap: 2 }}>
               <h2 style={{ fontSize: 17 }}>{t("live.enroll_title")}</h2>
               <p className="small mute">{t("live.enroll_hint")}</p>
