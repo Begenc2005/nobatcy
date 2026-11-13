@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Camera, type Person, type Sample, type Zone } from "../api";
-import { errorText, Field, Icon, initials, Modal, SecureImg, Seg, Switch, useApp } from "../ui";
+import { errorText, Field, Icon, initials, Modal, SecureImg, Seg, Select, Switch, useApp } from "../ui";
 
 const CATS = ["guest", "staff", "vip", "visitor", "supplier", "watchlist"];
 const blank = (): Partial<Person> => ({ full_name: "", category: "guest", watchlist: false, doc_number: "", nationality: "",
@@ -167,14 +167,16 @@ function PersonModal({ id, start, zones, onClose, onChanged }: {
         )}
         <div className="form-grid">
           <Field label={t("people.full_name")}><input className="input" value={p.full_name ?? ""} onChange={set("full_name")} /></Field>
-          <Field label={t("people.category")}>
-            <select className="input" value={p.category} onChange={set("category")}>{CATS.map((c) => <option key={c} value={c}>{t(`cat.${c}`)}</option>)}</select>
+          <Field plain label={t("people.category")}>
+            <Select label={t("people.category")} value={p.category ?? "guest"} disabled={!edit} onChange={(v) => setP({ ...p, category: v })}
+              options={CATS.map((c) => ({ value: c, label: t(`cat.${c}`) }))} />
           </Field>
           <Field label={t("people.doc_number")}><input className="input mono" value={p.doc_number ?? ""} onChange={set("doc_number")} /></Field>
           <Field label={t("people.nationality")}><input className="input" value={p.nationality ?? ""} onChange={set("nationality")} /></Field>
           <Field label={t("people.birth_date")}><input className="input" type="date" value={p.birth_date ?? ""} onChange={set("birth_date")} /></Field>
-          <Field label={t("people.sex")}>
-            <select className="input" value={p.sex ?? ""} onChange={set("sex")}><option value="">–</option><option value="M">M</option><option value="F">F</option></select>
+          <Field plain label={t("people.sex")}>
+            <Select label={t("people.sex")} value={p.sex ?? ""} disabled={!edit} onChange={(v) => setP({ ...p, sex: v })}
+              options={[{ value: "", label: "–" }, { value: "M", label: "M" }, { value: "F", label: "F" }]} />
           </Field>
           <Field label={t("people.room")}><input className="input" value={p.room ?? ""} onChange={set("room")} /></Field>
           <Field label={t("people.valid_until")}>

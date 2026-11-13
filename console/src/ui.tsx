@@ -48,6 +48,7 @@ const PATHS: Record<string, ReactNode> = {
   check: <path d="M5 12.500l4.500 4.500L19 7.500" />,
   out: <path d="M10 5H6a2 2 0 00-2 2v10a2 2 0 002 2h4M15 8l4 4-4 4M19 12H9" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />,
+  chevron: <path d="M6 9l6 6 6-6" />,
 };
 export function Icon({ name, size = 20 }: { name: string; size?: number }) {
   return (
@@ -97,13 +98,63 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
   );
 }
 
-export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+export function Field({ label, children, hint, plain }: { label: string; children: ReactNode; hint?: string; plain?: boolean }) {
+  // ``plain`` is for controls that are not a single input (the drop-down): a <label> would forward clicks to them.
+  const Tag = plain ? "div" : "label";
   return (
-    <label className="field">
+    <Tag className="field">
       <span>{label}</span>
       {children}
       {hint && <span className="tiny">{hint}</span>}
-    </label>
+    </Tag>
+  );
+}
+
+/** Drop-down in the same glass style as the language menu of the top bar. */
+export function Select<T extends string | number>({ value, options, onChange, label, pill, disabled }: {
+  value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; label: string;
+  /** Content of a compact round trigger (icon + short text) instead of the full-width field. */
+  pill?: ReactNode; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();  // close only the list, not the dialog around it
+        setOpen(false);
+        root.current?.querySelector<HTMLElement>("button")?.focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const items = Array.from(root.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+      }
+    };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", key, true);
+    root.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", key, true); };
+  }, [open]);
+  const current = options.find((o) => o.value === value);
+  return (
+    <div className="select" ref={root}>
+      <button type="button" className={pill ? "btn round" : "input select-trigger"} aria-haspopup="listbox" aria-expanded={open}
+        aria-label={label} disabled={disabled} onClick={() => setOpen(!open)}>
+        {pill ?? <span className="ellipsis">{current?.label ?? "–"}</span>}
+        {!pill && <Icon name="chevron" size={18} />}
+      </button>
+      {open && (
+        <div className={`menu glass pop${pill ? "" : " wide"}`} role="listbox" aria-label={label}>
+          {options.map((o) => (
+            <button key={String(o.value)} type="button" role="option" aria-selected={o.value === value}
+              onClick={() => { onChange(o.value); setOpen(false); }}>{o.label}</button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

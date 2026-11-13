@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Camera, type Zone } from "../api";
-import { errorText, Field, Icon, Modal, Switch, useApp } from "../ui";
+import { errorText, Field, Icon, Modal, Select, Switch, useApp } from "../ui";
 
 const DOT: Record<string, string> = { online: "on", offline: "off", connecting: "wait", disabled: "" };
 
@@ -99,11 +99,9 @@ export default function Cameras() {
             <button className="btn" disabled={!cam.url?.trim()} onClick={testCam}>{t("cam.test")}</button>
             <span className="small mute">{test}</span>
           </div>
-          <Field label={t("cam.zone")}>
-            <select className="input" value={cam.zone_id ?? ""} onChange={(e) => setCam({ ...cam, zone_id: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">{t("cam.no_zone")}</option>
-              {zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}
-            </select>
+          <Field plain label={t("cam.zone")}>
+            <Select label={t("cam.zone")} value={cam.zone_id ?? 0} onChange={(v) => setCam({ ...cam, zone_id: v || null })}
+              options={[{ value: 0, label: t("cam.no_zone") }, ...zones.map((z) => ({ value: z.id, label: z.name }))]} />
           </Field>
           <Switch label={t("cam.enrollment")} checked={!!cam.enrollment} onChange={(v) => setCam({ ...cam, enrollment: v })} />
           <Switch label={t("cam.enabled")} checked={cam.enabled ?? true} onChange={(v) => setCam({ ...cam, enabled: v })} />

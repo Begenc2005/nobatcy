@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, getServer, setServer, setToken, type User } from "../api";
 import { LANG_NAMES, LANGS, type Lang } from "../i18n";
-import { Field, Icon, Seg } from "../ui";
+import { Field, Icon, Seg, Select } from "../ui";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -51,10 +51,9 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
       <form className="panel glass pop" onSubmit={submit}>
         <div className="row between">
           <div className="brand"><span className="brand-mark"><Icon name="scan" size={22} /></span>Face Recognition</div>
-          <select className="input" style={{ width: "auto", minHeight: 40 }} aria-label={t("set.language")} value={lang}
-            onChange={(e) => setLang(e.target.value as Lang)}>
-            {LANGS.map((l) => <option key={l} value={l}>{LANG_NAMES[l]}</option>)}
-          </select>
+          <Select label={t("set.language")} value={lang} onChange={setLang}
+            options={LANGS.map((l) => ({ value: l, label: LANG_NAMES[l] }))}
+            pill={<><Icon name="globe" size={18} />{lang.toUpperCase()}</>} />
         </div>
 
         {state === "checking" && <p className="mute">{t("loading")}</p>}

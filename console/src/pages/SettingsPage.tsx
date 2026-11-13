@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, getServer, setServer, type EngineInfo, type Settings } from "../api";
 import { LANG_NAMES, LANGS, type Lang } from "../i18n";
-import { errorText, Field, Seg, Switch, useApp } from "../ui";
+import { errorText, Field, Seg, Select, Switch, useApp } from "../ui";
 
 const PROFILES = ["auto", "cpu", "light", "balanced", "ultra"];
 type Rec = Settings["recognition"];
@@ -58,10 +58,8 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
       {tab === "general" && s && (
         <div className="bento stagger">
           <section className="glass panel col" style={{ flex: "1 1 340px" }}>
-            <Field label={t("set.language")}>
-              <select className="input" value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
-                {LANGS.map((l) => <option key={l} value={l}>{LANG_NAMES[l]}</option>)}
-              </select>
+            <Field plain label={t("set.language")}>
+              <Select label={t("set.language")} value={lang} onChange={setLang} options={LANGS.map((l) => ({ value: l, label: LANG_NAMES[l] }))} />
             </Field>
             <div className="col" style={{ gap: 8 }}>
               <span className="small mute" style={{ fontWeight: 500 }}>{t("set.theme")}</span>

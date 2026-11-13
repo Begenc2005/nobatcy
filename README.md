@@ -63,9 +63,8 @@ There are two setups. Both offer **Single PC**, **Server** and **Station**.
 | `FaceRecognition-Setup-NVIDIA-x.y.z.exe` + its `.bin` parts | PCs with an NVIDIA card | TensorRT FP16, CUDA as fallback |
 
 1. Download the setup into one folder. For the NVIDIA setup download the `.exe` **and every `.bin` part**.
-2. Put the models archive into the **same folder**. The setup accepts `fr-models.zip` or `sakcy-models.zip`, plus
-   `fr-models-ultra.zip` or `sakcy-models-ultra-addon.zip` for the Ultra profile. The archive holds `person/`, `face/`,
-   `rec/`, `spoof/`.
+2. Download `fr-models.zip` from the [**AI models** release](https://github.com/Bega2005/face_recognition/releases/tag/models-v1) into the **same folder** (and `fr-models-ultra.zip` for
+   the Ultra profile). Each archive holds `person/`, `face/`, `rec/`, `spoof/`.
 3. Run the setup and choose the install type.
 4. Open *Face Recognition*. On first start, create the main admin account. On a station, enter the server address
    (for example `http://192.168.1.10:8750`).
@@ -90,7 +89,7 @@ result of the CPU comparison. Other commands: `hardware`, `import-models <zip>`,
 ## Install on a Linux server
 
 ```bash
-mkdir -p deploy/models && unzip fr-models.zip -d deploy/models
+mkdir -p deploy/models && unzip fr-models.zip -d deploy/models   # from the "AI models" release
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 

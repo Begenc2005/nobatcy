@@ -4,7 +4,7 @@
 ;   Station   : console only, connects to a server
 #define AppVersion GetEnv("FR_VERSION")
 #if AppVersion == ""
-  #define AppVersion "0.2.1"
+  #define AppVersion "0.2.2"
 #endif
 ; Build inputs (set by CI). FR_NVIDIA_DIR switches to the NVIDIA build: CUDA, cuDNN and TensorRT are added.
 #define EngineDir GetEnv("FR_ENGINE_DIR")
@@ -137,11 +137,9 @@ Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; S
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "{cm:WebView}"; Flags: waituntilterminated; Check: not WebView2Installed
 #endif
 ; The models are too large for the installer: put the models archive next to this setup file.
-; Accepted names: fr-models.zip / sakcy-models.zip, and for Ultra fr-models-ultra.zip / sakcy-models-ultra-addon.zip.
+; Names: fr-models.zip, and for the Ultra profile fr-models-ultra.zip (release "AI models").
 Filename: "{app}\engine\fr-engine.exe"; Parameters: "import-models ""{src}\fr-models.zip"""; StatusMsg: "{cm:Models}"; Flags: runhidden waituntilterminated; Components: engine; Check: FileExists(ExpandConstant('{src}\fr-models.zip'))
 Filename: "{app}\engine\fr-engine.exe"; Parameters: "import-models ""{src}\fr-models-ultra.zip"""; StatusMsg: "{cm:Models}"; Flags: runhidden waituntilterminated; Components: engine; Check: FileExists(ExpandConstant('{src}\fr-models-ultra.zip'))
-Filename: "{app}\engine\fr-engine.exe"; Parameters: "import-models ""{src}\sakcy-models.zip"""; StatusMsg: "{cm:Models}"; Flags: runhidden waituntilterminated; Components: engine; Check: FileExists(ExpandConstant('{src}\sakcy-models.zip'))
-Filename: "{app}\engine\fr-engine.exe"; Parameters: "import-models ""{src}\sakcy-models-ultra-addon.zip"""; StatusMsg: "{cm:Models}"; Flags: runhidden waituntilterminated; Components: engine; Check: FileExists(ExpandConstant('{src}\sakcy-models-ultra-addon.zip'))
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action install -Mode server -Exe ""{app}\engine\fr-engine.exe"""; StatusMsg: "{cm:Service}"; Flags: runhidden waituntilterminated; Components: engine\lan
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action install -Mode single -Exe ""{app}\engine\fr-engine.exe"""; StatusMsg: "{cm:Service}"; Flags: runhidden waituntilterminated; Components: engine and not engine\lan
 Filename: "{app}\console\face-recognition-console.exe"; Description: "{cm:LaunchProgram,Face Recognition}"; Flags: nowait postinstall skipifsilent

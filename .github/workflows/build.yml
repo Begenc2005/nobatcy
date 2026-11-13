@@ -289,9 +289,8 @@ jobs:
             - `FaceRecognition-Setup-NVIDIA-${{ env.FR_VERSION }}.exe` plus its `.bin` parts: NVIDIA cards, with TensorRT FP16.
               Download the `.exe` and every `.bin` into the same folder.
 
-            The AI models are separate. Put the models archive in the same folder as the setup before running it.
-            Accepted names: `fr-models.zip` or `sakcy-models.zip`, and for the Ultra profile `fr-models-ultra.zip`
-            or `sakcy-models-ultra-addon.zip`.
+            The AI models are separate: download `fr-models.zip` (and `fr-models-ultra.zip` for the Ultra profile)
+            from the [AI models release](https://github.com/Bega2005/face_recognition/releases/tag/models-v1) into the same folder as the setup before running it.
 
   windows-nvidia:
     # The NVIDIA setup: the engine built on ONNX Runtime GPU, with CUDA, cuDNN and TensorRT shipped beside it.
