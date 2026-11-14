@@ -20,7 +20,7 @@ from sqlalchemy import delete, func, or_, select
 from . import __version__, mrz
 from .config import Settings
 from .core import Core, EnrollError, event_dict
-from .store import (CATEGORIES, ROLES, Audit, Camera, Event, FaceSample, Person, Session, User, Zone,
+from .store import (CATEGORIES, ROLES, ZONE_KINDS, Audit, Camera, Event, FaceSample, Person, Session, User, Zone,
                     hash_password, new_session, user_for_token, verify_password)
 
 RANK = {"viewer": 1, "admin": 2, "superadmin": 3}
@@ -86,6 +86,19 @@ class ZoneIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     restricted: bool = False
     dwell_limit_s: int = Field(0, ge=0, le=86400)
+    kind: str = "normal"
+
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, v: str) -> str:
+        if v not in ZONE_KINDS:
+            raise ValueError("bad_zone_kind")
+        return v
+
+
+class PasswordIn(BaseModel):
+    current: str
+    new: str = Field(min_length=8, max_length=128)
 
 
 def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
@@ -93,6 +106,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     # Consoles run from another origin (desktop app, other PCs); auth is a bearer token, not a cookie.
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     fails: dict[str, list[float]] = {}
+    dummy_hash = hash_password("-")
 
     # ------------------------------------------------------------- helpers
     def db_dep():
@@ -194,8 +208,13 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         recent = [t for t in fails.get(key, []) if time.time() - t < 60]
         if len(recent) >= 5:
             raise HTTPException(429, "too_many_attempts")
+        if len(fails) > 10000:  # forget old failures so the table cannot grow without limit
+            for k in [k for k, v in fails.items() if not v or time.time() - v[-1] > 60]:
+                del fails[k]
         u = db.scalar(select(User).where(User.username == body.username.strip().lower()))
-        if u is None or not u.active or not verify_password(body.password, u.pw_hash):
+        # An unknown name costs the same time as a wrong password, so names cannot be probed.
+        good = verify_password(body.password, u.pw_hash if u else dummy_hash)
+        if u is None or not u.active or not good:
             fails[key] = recent + [time.time()]
             raise HTTPException(401, "bad_credentials")
         fails.pop(key, None)
@@ -213,6 +232,28 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     @app.get("/api/me")
     def me(user: User = Depends(viewer)):
         return user_out(user)
+
+    @app.post("/api/me/password")
+    def my_password(body: PasswordIn, authorization: str = Header(default=""), user: User = Depends(viewer),
+                    db=Depends(db_dep)):
+        """Everyone can change their own password; other sign-ins of the account are ended."""
+        if not verify_password(body.current, user.pw_hash):
+            raise HTTPException(422, "wrong_password")
+        u = db.get(User, user.id)
+        u.pw_hash = hash_password(body.new)
+        mine = hashlib.sha256(authorization[7:].encode()).hexdigest()
+        db.execute(delete(Session).where(Session.user_id == u.id, Session.token_hash != mine))
+        audit(db, user, "password.change")
+        db.commit()
+        return {"ok": True}
+
+    @app.get("/api/audit")
+    def audit_log(limit: int = 200, before: int | None = None, user: User = Depends(superadmin), db=Depends(db_dep)):
+        stmt = select(Audit)
+        if before:
+            stmt = stmt.where(Audit.id < before)
+        return [{"id": a.id, "ts": a.ts.isoformat() + "Z", "username": a.username, "action": a.action, "detail": a.detail}
+                for a in db.scalars(stmt.order_by(Audit.id.desc()).limit(min(max(limit, 1), 500)))]
 
     # ------------------------------------------------ accounts (rank 1 only)
     @app.get("/api/users")
@@ -373,6 +414,34 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     def mrz_parse(body: dict, user: User = Depends(admin)):
         return mrz.parse(str(body.get("text", ""))[:2000])
 
+    # ------------------------------------------------------------ passports
+    @app.post("/api/passport/read")
+    async def passport_read(file: UploadFile = File(...), user: User = Depends(admin)):
+        """Read the MRZ from a picture of a passport or ID card (any camera, scanner or full-page reader)."""
+        img = decode_image(await file.read())
+        return await asyncio.to_thread(core.passports.read_image, img, "picture")
+
+    @app.get("/api/passport/reads/{rid}/image.jpg")
+    def passport_image(rid: int, user: User = Depends(admin)):
+        item = core.passports.get(rid)
+        if item is None or item["image"] is None:
+            raise HTTPException(404, "not_found")
+        return Response(item["image"], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/persons/{pid}/samples/from-passport")
+    def sample_from_passport(pid: int, read_id: int, force: bool = False,
+                             user: User = Depends(admin), db=Depends(db_dep)):
+        """Use the portrait printed in a passport that was just read as a face sample."""
+        item = core.passports.get(read_id)
+        if item is None or item["image"] is None:
+            raise HTTPException(404, "not_found")
+        return do_enroll(db, user, pid, decode_image(item["image"]), "passport", force)
+
+    @app.get("/api/passport/status")
+    def passport_status(user: User = Depends(admin)):
+        from .readers import serial_ports
+        return {"ports": serial_ports(), **core.passports.status}
+
     # -------------------------------------------------------- cameras, zones
     @app.get("/api/cameras")
     def cameras(user: User = Depends(viewer), db=Depends(db_dep)):
@@ -436,8 +505,8 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
 
     @app.get("/api/zones")
     def zones(user: User = Depends(viewer), db=Depends(db_dep)):
-        return [{"id": z.id, "name": z.name, "restricted": z.restricted, "dwell_limit_s": z.dwell_limit_s}
-                for z in db.scalars(select(Zone).order_by(Zone.id))]
+        return [{"id": z.id, "name": z.name, "restricted": z.restricted, "dwell_limit_s": z.dwell_limit_s,
+                 "kind": z.kind or "normal"} for z in db.scalars(select(Zone).order_by(Zone.id))]
 
     @app.post("/api/zones")
     def zone_create(body: ZoneIn, user: User = Depends(admin), db=Depends(db_dep)):
@@ -541,6 +610,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
                                 for i, e in enumerate(core.embedders)],
                 "liveness": bool(core.spoof), "flip_tta": core.flip_tta,
             },
+            "features": {"pose": core.pose is not None, "passport_pictures": not core._ocr_failed},
             "nvidia_runtime": nvidia_runtime.STATUS,
             "provider_tests": list(probe.RESULTS.values()),
             "reembed": core.reembed_state,
@@ -553,26 +623,44 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         return core.gallery_check()
 
     # ----------------------------------------------------------- websockets
-    async def ws_auth(ws: WebSocket) -> User | None:
+    def token_user(token: str) -> User | None:
+        with core.Session() as db:
+            return user_for_token(db, token)
+
+    async def ws_auth(ws: WebSocket) -> tuple[User, str] | None:
         await ws.accept()
         try:
             first = await asyncio.wait_for(ws.receive_json(), timeout=10)
+            token = str(first.get("token", ""))
         except Exception:  # noqa: BLE001
             await ws.close(4401)
             return None
-        with core.Session() as db:
-            user = user_for_token(db, str(first.get("token", "")))
+        user = await asyncio.to_thread(token_user, token)
         if user is None:
             await ws.close(4401)
-        return user
+            return None
+        return user, token
+
+    async def still_signed_in(ws: WebSocket, token: str) -> bool:
+        """A stream must end when the sign-in ends (sign-out, expiry, account disabled)."""
+        if await asyncio.to_thread(token_user, token) is None:
+            await ws.close(4401)
+            return False
+        return True
 
     @app.websocket("/api/ws/live/{cid}")
     async def ws_live(ws: WebSocket, cid: int):
-        if await ws_auth(ws) is None:
+        auth = await ws_auth(ws)
+        if auth is None:
             return
-        worker, last = None, -1
+        worker, last, sent, checked = None, -1, 0.0, time.time()
         try:
             while True:
+                now = time.time()
+                if now - checked > 30:
+                    checked = now
+                    if not await still_signed_in(ws, auth[1]):
+                        break
                 w = core.workers.get(cid)
                 if w is not worker:
                     if worker:
@@ -584,9 +672,14 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
                     await ws.send_bytes(b"\x00\x00\x00\x14" + b'{"status":"offline"}')
                     await asyncio.sleep(1.0)
                 elif worker.seq != last:
-                    last = worker.seq
+                    last, sent = worker.seq, now
                     await ws.send_bytes(worker.packet())
                     await asyncio.sleep(0.03)
+                elif now - sent > 1.0:
+                    # No new frame (camera offline): still report the state. Sending is also the only
+                    # way to notice that the console has gone, so the stream is released.
+                    sent = now
+                    await ws.send_bytes(worker.packet(image=False))
                 else:
                     await asyncio.sleep(0.02)
         except Exception:  # noqa: BLE001 - client went away
@@ -597,15 +690,27 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
 
     @app.websocket("/api/ws/events")
     async def ws_events(ws: WebSocket):
-        if await ws_auth(ws) is None:
+        auth = await ws_auth(ws)
+        if auth is None:
             return
-        last, tick = core.event_seq, 0.0
+        last, tick, checked = core.event_seq, 0.0, time.time()
+        passports, may_enroll = core.passports.seq, RANK[auth[0].role] >= RANK["admin"]
         try:
             while True:
                 fresh = [e for e in list(core.events) if e["seq"] > last]
                 for e in fresh:
                     last = e["seq"]
                     await ws.send_json({"type": "event", "event": e})
+                if may_enroll and core.passports.seq != passports:
+                    for r in core.passports.since(passports):
+                        passports = r["id"]
+                        if r["source"] != "picture":  # a picture's result already went to the console that sent it
+                            await ws.send_json({"type": "passport", "read": r})
+                    passports = core.passports.seq
+                if time.time() - checked > 30:
+                    checked = time.time()
+                    if not await still_signed_in(ws, auth[1]):
+                        break
                 if time.time() - tick > 2.0:
                     tick = time.time()
                     stats = await asyncio.to_thread(core.stats)

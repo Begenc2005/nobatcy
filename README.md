@@ -84,7 +84,7 @@ change who is recognised.
 ```
 
 prints the detected hardware, the profile, and for each model the hardware path, load time, time per run and the
-result of the CPU comparison. Other commands: `hardware`, `import-models <zip>`, `reset-password <user>`.
+result of the CPU comparison. Other commands: `hardware`, `import-models <zip>`, `reset-password <user>`, `read-passport <picture>`.
 
 ## Install on a Linux server
 
@@ -108,9 +108,21 @@ Every release build runs, on GitHub's machines:
 GitHub's machines have no graphics card, so inference on a physical GPU is not part of the build. Run `selftest` on
 the target PC to confirm it.
 
-## Deferred features
+## Market rules
 
-See [docs/ROADMAP.md](docs/ROADMAP.md).
+In Market mode each zone has a kind - sales floor, checkout or exit (Cameras > Zones):
+
+- **Leaving without passing a checkout**: a visitor seen on the sales floor who reaches an exit without having been
+  seen at a checkout raises an alert. Visitors are followed by their face from camera to camera; staff are ignored.
+- **Hiding gesture**: on sales-floor cameras a body-pose model flags a hand that reaches out and is then tucked away
+  at the body, several times in a short while. An attention aid for the guard, not proof.
+
+Both can be switched off in Settings. Read the limits in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Passports
+
+Keyboard readers, serial readers, a watched scan folder, or simply a picture from any camera:
+see [docs/PASSPORTS.md](docs/PASSPORTS.md).
 
 ## Development
 
@@ -128,4 +140,8 @@ the system is installed.
 
 ## Model files
 
-The model weights are not part of this repository; they are distributed as separate archives.
+The recognition models are not part of this repository; they are distributed as separate archives.
+
+Four small models ship inside the engine (`engine/fr_engine/builtin`, 36 MB) and need no download: the text detector
+and recogniser that find the machine-readable zone (PP-OCR, Apache 2.0), the MRZ line reader (trained for this
+project on synthetic lines in the OCR-B typeface) and the body pose model (RTMPose-s, Apache 2.0).

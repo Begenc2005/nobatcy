@@ -62,6 +62,8 @@ jobs:
           curl -sf http://127.0.0.1:8750/api/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8750/)" = 200
           docker exec fr fr-engine selftest --profile cpu
+          docker cp engine/tests/data/specimen_td3.jpg fr:/tmp/specimen.jpg
+          docker exec fr fr-engine read-passport /tmp/specimen.jpg
           docker rm -f fr
           docker rmi -f fr-engine:cpu && docker builder prune -af > /dev/null
       - name: NVIDIA image (built and checked here; this runner has no graphics card)
@@ -161,6 +163,9 @@ jobs:
           & $cli hardware
           & $cli selftest --profile cpu --out selftest-cpu.json
           if ($LASTEXITCODE -ne 0) { Write-Host "CPU self-test failed"; exit 1 }
+          # The packaged engine must read a passport picture with the models it carries inside.
+          & $cli read-passport engine\tests\data\specimen_td3.jpg
+          if ($LASTEXITCODE -ne 0) { Write-Host "Passport picture reading failed in the packaged engine"; exit 1 }
           # DirectML: this machine has no graphics card, so DirectML runs on Microsoft's software adapter.
           # That still exercises the DirectML code path and the comparison against the CPU result.
           $env:FR_ALLOW_SOFTWARE_GPU = "1"

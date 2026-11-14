@@ -72,6 +72,21 @@ class RuleSettings(BaseModel):
     alert_sound: bool = True
 
 
+class MarketSettings(BaseModel):
+    # Alert when a visitor seen on the sales floor reaches an exit without having been at a checkout.
+    exit_rule: bool = True
+    visit_minutes: int = Field(180, ge=10, le=1440)
+    # Watch sales-floor cameras for a hand that reaches out and then disappears at the body.
+    gesture: bool = True
+    gesture_sensitivity: Literal["low", "medium", "high"] = "medium"
+
+
+class PassportSettings(BaseModel):
+    serial_port: str = Field("", max_length=120)   # "COM3", "/dev/ttyUSB0"; empty = no serial reader
+    serial_baud: int = Field(9600, ge=300, le=921600)
+    watch_folder: str = Field("", max_length=500)  # scans saved here by a reader's own software are picked up
+
+
 class StorageSettings(BaseModel):
     # Events (with their encrypted snapshots) older than this are deleted automatically.
     retention_days: int = Field(30, ge=1, le=3650)
@@ -84,3 +99,5 @@ class Settings(BaseModel):
     recognition: RecognitionSettings = RecognitionSettings()
     rules: RuleSettings = RuleSettings()
     storage: StorageSettings = StorageSettings()
+    market: MarketSettings = MarketSettings()
+    passport: PassportSettings = PassportSettings()

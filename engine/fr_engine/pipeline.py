@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from . import rules, vision
+from .gesture import GestureWatch
 from .store import utcnow
 from .tracker import ByteTracker, iou_matrix
 from .voting import ANALYZING, RECOGNIZED, UNKNOWN, TrackVote
@@ -52,6 +53,10 @@ class TrackState:
     announced: tuple = ()  # (state, person_id) last turned into an event
     alerted: set = field(default_factory=set)
     alerts: list = field(default_factory=list)
+    flags: dict = field(default_factory=dict)  # market alerts shown on the live view until this time
+    journey_at: float = 0.0
+    gesture: GestureWatch = field(default_factory=GestureWatch)
+    pose_at: float = 0.0
 
 
 class CameraWorker:
@@ -172,6 +177,8 @@ class CameraWorker:
                 del self._states[tid]
             if core.state == "ready":
                 self._recognise(frame, tracks, now)
+                if cfg.site_mode == "market" and cfg.market.gesture and self.zone.kind == "sales" and core.pose is not None:
+                    self._gestures(frame, tracks, now)
         out = []
         for t in tracks:
             st = self._states.get(t.id)
@@ -293,7 +300,8 @@ class CameraWorker:
         person = core.people.get(d.person_id) if d.person_id else None
         found = rules.evaluate(core.settings.site_mode, d.state, person, self.zone, now - st.first_seen,
                                utcnow(), core.settings.rules.alert_unknown_everywhere)
-        st.alerts = found
+        self._journey(t, st, person, now)
+        st.alerts = found + [r for r, until in st.flags.items() if until > now and r not in found]
         for rule in found:
             if (rule, d.person_id) in st.alerted:
                 continue
@@ -302,8 +310,62 @@ class CameraWorker:
             if core.cooldown_ok(("alert", rule, who, self.id), rec.event_cooldown_seconds):
                 core.record_event("alert", self, t.id, d.person_id, d.score, rule=rule, snapshot=st.snapshot)
 
-    def packet(self) -> bytes:
+    def _journey(self, t, st: TrackState, person, now: float) -> None:
+        """Market: note where this visitor is, and alert when they leave without having been at a checkout."""
+        core = self.core
+        market, kind = core.settings.market, self.zone.kind
+        if core.settings.site_mode != "market" or not market.exit_rule or kind == "normal" or now - st.journey_at < 1.0:
+            return
+        d = st.vote.decision
+        if d.state == RECOGNIZED and person is not None:
+            if person.category == "staff":
+                return
+            who = f"p{person.id}"
+        else:
+            # Someone passing an exit may be gone before the vote says "unknown". A few good frames that
+            # resemble nobody enrolled are enough to follow them; a face still on its way to being
+            # recognised is left alone until it has a name.
+            rec = core.settings.recognition
+            settled = d.state == UNKNOWN or (len(st.vote.obs) >= 3 and d.score < rec.unknown_similarity)
+            if not st.unknown_id and st.best_vecs and settled:
+                st.unknown_id = core.unknown_identity(self.id, st.best_vecs)
+            if not st.unknown_id:
+                return
+            who = f"u{st.unknown_id}"
+        st.journey_at = now
+        if core.visits.seen(who, kind, now, market.visit_minutes, core.has_checkout):
+            st.flags[rules.EXIT_NO_CHECKOUT] = now + 15
+            core.record_event("alert", self, t.id, d.person_id if d.state == RECOGNIZED else None, d.score,
+                              rule=rules.EXIT_NO_CHECKOUT, snapshot=st.snapshot)
+
+    def _gestures(self, frame: np.ndarray, tracks: list, now: float) -> None:
+        """Market, sales floor: watch a few people per frame for a hand that reaches out and is then hidden."""
+        core = self.core
+        h, w = frame.shape[:2]
+        due = [t for t in tracks if t.id in self._states and now - self._states[t.id].pose_at >= 0.12]
+        due.sort(key=lambda t: self._states[t.id].pose_at)
+        for t in due[:FACES_PER_FRAME.get(core.active_profile, 4)]:
+            st = self._states[t.id]
+            st.pose_at = now
+            d = st.vote.decision
+            p = core.people.get(d.person_id) if d.person_id else None
+            if p is not None and p.category == "staff":
+                continue
+            bx = t.box
+            if bx[3] - bx[1] < 80:  # too far away to see hands
+                continue
+            pts, conf = core.pose(frame, bx)
+            if st.gesture.update(pts, conf, now, core.settings.market.gesture_sensitivity):
+                st.flags[rules.CONCEALMENT] = now + 15
+                mx, my = 0.15 * (bx[2] - bx[0]), 0.05 * (bx[3] - bx[1])
+                snap = frame[int(max(0, bx[1] - my)):int(min(h, bx[3] + my)), int(max(0, bx[0] - mx)):int(min(w, bx[2] + mx))]
+                jpg = cv2.imencode(".jpg", snap, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes() if snap.size else None
+                core.record_event("alert", self, t.id, d.person_id if d.state == RECOGNIZED else None, d.score,
+                                  rule=rules.CONCEALMENT, snapshot=jpg)
+
+    def packet(self, image: bool = True) -> bytes:
         """Tracks as JSON plus the JPEG frame, in one binary message for the console."""
-        meta = json.dumps({"seq": self.seq, "status": self.status, "fps": round(self.fps, 1),
-                           "w": self.size[0], "h": self.size[1], "tracks": self.tracks_out}).encode()
-        return len(meta).to_bytes(4, "big") + meta + (self.jpeg or b"")
+        online = self.status == "online"
+        meta = json.dumps({"seq": self.seq, "status": self.status, "fps": round(self.fps, 1) if online else 0.0,
+                           "w": self.size[0], "h": self.size[1], "tracks": self.tracks_out if online else []}).encode()
+        return len(meta).to_bytes(4, "big") + meta + ((self.jpeg or b"") if image else b"")

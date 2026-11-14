@@ -14,7 +14,16 @@ export default function Events({ fresh }: { fresh: number }) {
   const load = useCallback(() => {
     api<Ev[]>(`/api/events?limit=100&kind=${kind}`).then((r) => { setList(r); setMore(r.length === 100); }).catch(() => setList([]));
   }, [kind]);
-  useEffect(load, [load, fresh]);
+  useEffect(load, [load]);
+  // A new event is put on top of the list; older pages that were already loaded stay where they are.
+  useEffect(() => {
+    if (!fresh) return;
+    api<Ev[]>(`/api/events?limit=30&kind=${kind}`).then((r) => setList((prev) => {
+      if (!prev) return r;
+      const have = new Set(prev.map((e) => e.id));
+      return [...r.filter((e) => !have.has(e.id)), ...prev];
+    })).catch(() => undefined);
+  }, [fresh, kind]);
 
   const older = () => {
     const last = list?.[list.length - 1];

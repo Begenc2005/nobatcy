@@ -11,7 +11,11 @@ export default function Accounts() {
   const [list, setList] = useState<User[] | null>(null);
   const [d, setD] = useState<Draft | null>(null);
 
-  const load = useCallback(() => { api<User[]>("/api/users").then(setList).catch(() => setList([])); }, []);
+  const [log, setLog] = useState<{ id: number; ts: string; username: string; action: string; detail: string }[]>([]);
+  const load = useCallback(() => {
+    api<User[]>("/api/users").then(setList).catch(() => setList([]));
+    api<typeof log>("/api/audit?limit=100").then(setLog).catch(() => undefined);
+  }, []);
   useEffect(load, [load]);
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -48,6 +52,21 @@ export default function Accounts() {
         ))}
       </div>
 
+      {log.length > 0 && (
+        <section className="glass panel col" style={{ gap: 10 }}>
+          <h2 style={{ fontSize: 18 }}>{t("acc.audit")}</h2>
+          <div className="col" style={{ gap: 6, maxHeight: 340, overflowY: "auto" }}>
+            {log.map((a) => (
+              <div key={a.id} className="row small" style={{ gap: 12 }}>
+                <span className="mono tiny mute" style={{ flex: "none" }}>{new Date(a.ts).toLocaleString()}</span>
+                <b style={{ flex: "none" }}>@{a.username}</b>
+                <span className="mono tiny">{a.action}</span>
+                <span className="tiny mute ellipsis">{a.detail}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {d && (
         <Modal title={d.id ? t("acc.edit") : t("acc.add")} onClose={() => setD(null)} footer={<>
           {d.id && d.id !== user.id && <button className="btn danger" onClick={() => confirm(t("acc.delete_confirm")) && run(() => api(`/api/users/${d.id}`, { method: "DELETE" }))}><Icon name="trash" size={18} />{t("delete")}</button>}

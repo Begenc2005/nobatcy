@@ -8,6 +8,7 @@ node_modules/
 console/src-tauri/target/
 console/src-tauri/gen/
 *.onnx
+!engine/fr_engine/builtin/*.onnx
 *.onnx.tag
 *.zip
 .venv/

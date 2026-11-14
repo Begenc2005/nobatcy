@@ -3,11 +3,14 @@
 #   fr-engine-cli.exe  the same program with a console, for commands such as selftest or reset-password
 import os
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 root = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas, binaries, hidden = collect_all("onnxruntime")
 hidden += collect_submodules("uvicorn") + collect_submodules("websockets") + collect_submodules("fr_engine")
+hidden += collect_submodules("serial")  # passport readers on a COM port
+# The models that ship inside the engine: passport picture reader and body pose.
+datas += collect_data_files("fr_engine", includes=["builtin/*.onnx"])
 datas += [(os.path.join(root, "console", "dist"), "ui")]
 icon = os.path.join(root, "console", "src-tauri", "icons", "icon.ico")
 

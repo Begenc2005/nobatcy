@@ -13,11 +13,12 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text,
-                        create_engine, event)
+                        create_engine, event, inspect, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 ROLES = ("superadmin", "admin", "viewer")
 CATEGORIES = ("guest", "staff", "vip", "visitor", "supplier", "watchlist")
+ZONE_KINDS = ("normal", "sales", "checkout", "exit")
 
 
 def utcnow() -> datetime:
@@ -52,6 +53,8 @@ class Zone(Base):
     name: Mapped[str] = mapped_column(String(120))
     restricted: Mapped[bool] = mapped_column(Boolean, default=False)
     dwell_limit_s: Mapped[int] = mapped_column(Integer, default=0)  # 0 = no dwell rule
+    # What the cameras of this zone look at; the market rules follow a visitor from one kind to the next.
+    kind: Mapped[str] = mapped_column(String(16), default="normal")  # normal | sales | checkout | exit
 
 
 class Camera(Base):
@@ -146,7 +149,28 @@ def open_db(url: str):
             cur.execute("PRAGMA foreign_keys=ON")
             cur.close()
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     return sessionmaker(engine, expire_on_commit=False)
+
+
+def _add_missing_columns(engine) -> None:
+    """A database made by an older version gains the columns newer versions added, with their defaults."""
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col.type.compile(engine.dialect)}'
+                value = col.default.arg if col.default is not None and not callable(col.default.arg) else None
+                if isinstance(value, bool):
+                    ddl += f" DEFAULT {int(value)}"
+                elif isinstance(value, (int, float)):
+                    ddl += f" DEFAULT {value}"
+                elif isinstance(value, str):
+                    ddl += " DEFAULT '" + value.replace("'", "''") + "'"
+                conn.execute(text(ddl))
 
 
 # ---------------------------------------------------------------- encryption

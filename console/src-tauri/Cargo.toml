@@ -1,6 +1,6 @@
 [package]
 name = "face-recognition-console"
-version = "0.2.2"
+version = "0.3.0"
 description = "Face Recognition Console"
 edition = "2021"
 

@@ -9,7 +9,12 @@ export interface Person {
   created_at: string; samples?: Sample[]; sample_count?: number; face_sample_id?: number | null;
 }
 export interface Camera { id: number; name: string; url: string; enabled: boolean; enrollment: boolean; zone_id: number | null; status: string; fps: number; in_view: number }
-export interface Zone { id: number; name: string; restricted: boolean; dwell_limit_s: number }
+export interface Zone { id: number; name: string; restricted: boolean; dwell_limit_s: number; kind: string }
+/** What a passport reader, a watched folder or a picture of a passport delivered. */
+export interface PassportRead {
+  id?: number; source?: string; ok: boolean; valid: boolean; sharp?: boolean; expired?: boolean; error?: string; face?: boolean; has_image?: boolean;
+  full_name?: string; doc_number?: string; nationality?: string; birth_date?: string; sex?: string; expiry_date?: string;
+}
 export interface Ev {
   id: number; ts: string; kind: "recognized" | "unknown" | "alert"; rule: string; camera_id: number | null; camera_name: string;
   zone_name: string; person_id: number | null; person_name: string; score: number; track_id: number; has_snapshot: boolean;
@@ -27,6 +32,8 @@ export interface Settings {
   };
   rules: { alert_unknown_everywhere: boolean; alert_sound: boolean };
   storage: { retention_days: number };
+  market: { exit_rule: boolean; visit_minutes: number; gesture: boolean; gesture_sensitivity: string };
+  passport: { serial_port: string; serial_baud: number; watch_folder: string };
 }
 export interface Attempt { provider: string; ok: boolean; detail: string }
 export interface ModelInfo { file: string | null; provider: string; report: Attempt[] }
@@ -99,7 +106,12 @@ export function socket(path: string, onMessage: (ev: MessageEvent) => void, onSt
     ws.binaryType = "arraybuffer";
     ws.onopen = () => { ws?.send(JSON.stringify({ token: getToken() })); onState?.(true); };
     ws.onmessage = onMessage;
-    ws.onclose = () => { onState?.(false); if (!closed) timer = window.setTimeout(connect, 1500); };
+    ws.onclose = (e) => {
+      onState?.(false);
+      // 4401: the engine ended the stream because the sign-in is no longer valid.
+      if (e.code === 4401 && !closed) { closed = true; window.dispatchEvent(new Event("fr-signed-out")); return; }
+      if (!closed) timer = window.setTimeout(connect, 1500);
+    };
   };
   connect();
   return () => { closed = true; clearTimeout(timer); ws?.close(); };

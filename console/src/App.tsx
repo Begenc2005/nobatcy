@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, getToken, pref, setToken, socket, type Ev, type Role, type Settings, type Stats, type User } from "./api";
+import { api, ApiError, getToken, pref, setToken, socket, type Ev, type PassportRead, type Role, type Settings, type Stats, type User } from "./api";
 import { LANG_NAMES, LANGS, translate, type Lang } from "./i18n";
 import Accounts from "./pages/Accounts";
 import Auth from "./pages/Auth";
@@ -26,6 +26,7 @@ export default function App() {
   const [lastEvents, setLastEvents] = useState<Ev[]>([]);
   const [menu, setMenu] = useState<"" | "lang" | "user">("");
   const [engineState, setEngineState] = useState<{ state: string; reembed: { running: boolean; done: number; total: number } } | null>(null);
+  const [passport, setPassport] = useState<PassportRead | null>(null);
   const settingsRef = useRef<Settings | null>(null);
   settingsRef.current = settings;
 
@@ -54,6 +55,7 @@ export default function App() {
     return socket("/api/ws/events", (m) => {
       const msg = JSON.parse(m.data as string);
       if (msg.type === "stats") { setStats(msg.stats); setEngineState({ state: msg.state, reembed: msg.reembed }); }
+      if (msg.type === "passport") { setPassport(msg.read); beep(); }
       if (msg.type === "event") {
         const ev: Ev = msg.event;
         setLastEvents((x) => [ev, ...x].slice(0, 60));
@@ -70,6 +72,30 @@ export default function App() {
     setToken(null); setUser(null); setMenu("");
   }, []);
 
+  // A passport reader that types like a keyboard: catch the burst wherever the focus is, as long as it
+  // is not in a text field (the passport box of the person form reads its own input).
+  useEffect(() => {
+    if (!user || RANK[user.role] < RANK.admin) return;
+    let buf = "", last = 0, timer = 0;
+    const flush = () => {
+      const text = buf; buf = "";
+      if (text.replace(/[^A-Z0-9<]/g, "").length < 60) return;
+      api<PassportRead>("/api/mrz/parse", { method: "POST", json: { text } })
+        .then((r) => { if (r.ok) { setPassport({ ...r, source: "keyboard" }); beep(); } }).catch(() => undefined);
+    };
+    const key = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      const now = performance.now();
+      if (now - last > 150) buf = "";  // people type slower than this; a reader does not
+      last = now;
+      if (e.key === "Enter") buf += "\n"; else if (e.key.length === 1) buf += e.key.toUpperCase(); else return;
+      clearTimeout(timer);
+      timer = window.setTimeout(flush, 350);
+    };
+    window.addEventListener("keydown", key, true);
+    return () => { window.removeEventListener("keydown", key, true); clearTimeout(timer); };
+  }, [user]);
   useEffect(() => {
     const out = () => { setToken(null); setUser(null); setMenu(""); };
     window.addEventListener("fr-signed-out", out);
@@ -144,6 +170,20 @@ export default function App() {
           </div>
         )}
 
+        {passport && (
+          <div className="glass panel pop row wrap" role="status" style={{ padding: "14px 20px", gap: 14 }}>
+            <Icon name="passport" />
+            <div className="col grow" style={{ gap: 2 }}>
+              <b className="small">{t("pass.arrived", { name: passport.full_name || "?" })}</b>
+              <span className="tiny mute mono">{[passport.doc_number, passport.nationality, passport.birth_date].filter(Boolean).join(" · ")}</span>
+            </div>
+            {!passport.valid && <span className="chip warn">{t("people.mrz_bad")}</span>}
+            <button className="btn primary" onClick={() => { ctx.go("people", { create: "passport", read: passport }); setPassport(null); }}>
+              <Icon name="plus" size={18} />{t("pass.new_person")}
+            </button>
+            <button className="btn" onClick={() => setPassport(null)}>{t("pass.dismiss")}</button>
+          </div>
+        )}
         <main key={current} className="page">
           {current === "live" && <Live stats={stats} events={lastEvents} />}
           {current === "people" && <People arg={pageArg} />}

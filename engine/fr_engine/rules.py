@@ -1,7 +1,8 @@
 """Site rules that turn recognition results into alerts.
 
 Hotel:  people where they are not allowed (restricted zones, expired stays).
-Market: watch-listed people entering, staff-only zones, lingering in a zone.
+Market: watch-listed people entering, staff-only zones, lingering in a zone,
+        leaving without passing a checkout (``journey``) and hiding gestures (``gesture``).
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ UNKNOWN_RESTRICTED = "unknown_in_restricted"
 UNKNOWN_PERSON = "unknown_person"
 EXPIRED = "expired_access"
 DWELL = "dwell"
+EXIT_NO_CHECKOUT = "exit_no_checkout"
+CONCEALMENT = "concealment"
 
 
 @dataclass
@@ -24,6 +27,7 @@ class ZoneInfo:
     name: str = ""
     restricted: bool = False
     dwell_limit_s: int = 0
+    kind: str = "normal"
 
 
 @dataclass

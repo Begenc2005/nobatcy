@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fr-engine"
-version = "0.2.2"
+version = "0.3.0"
 description = "Person detection, tracking and face recognition engine for hotels and markets"
 requires-python = ">=3.10"
 dependencies = [
@@ -17,6 +17,7 @@ dependencies = [
   "pydantic>=2.6",
   "sqlalchemy>=2.0",
   "cryptography>=42",
+  "pyserial>=3.5",
 ]
 
 [project.optional-dependencies]
@@ -36,3 +37,6 @@ include = ["fr_engine*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.setuptools.package-data]
+fr_engine = ["builtin/*.onnx"]

@@ -220,3 +220,119 @@ def test_market_rules():
     assert rules.evaluate("market", RECOGNIZED, thief, shelf, 5, now) == [rules.WATCHLIST]
     assert rules.evaluate("market", ANALYZING, None, shelf, 130, now) == [rules.DWELL]
     assert rules.evaluate("market", RECOGNIZED, staff, shelf, 500, now) == []
+
+
+# ------------------------------------------------------------------ passports
+def test_mrz_strict_rejects_impossible_dates_and_flags_expiry():
+    from fr_engine import mrz
+
+    good = mrz.parse("P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<\nL898902C36UTO7408122F1204159ZE184226B<<<<<10")
+    assert good["valid"] and good["expired"] and good["birth_date"] == "1974-08-12"
+    # Month 13 with a matching check digit is still not a date.
+    bad = "741312"
+    line = "L898902C36UTO" + bad + mrz.check_digit(bad) + "F1204159ZE184226B<<<<<1"
+    line += mrz.check_digit(line[0:10] + line[13:20] + line[21:43])
+    assert mrz.parse("P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<\n" + line)["valid"] is False
+
+
+def test_mrz_visa_has_no_overall_check_digit():
+    from fr_engine import mrz
+
+    res = mrz.parse("V<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<\nL8988901C4XXX4009078F96121096ZE184226B<<<<<<")
+    assert res["ok"] and res["valid"] and res["format"] == "MRVA" and res["doc_number"] == "L8988901C"
+
+
+def test_mrz_from_a_picture_is_repaired_only_when_certain():
+    from fr_engine import mrz
+
+    # Dropped fillers, 0 for O in the country code, a filler seen as K after the names.
+    res = mrz.parse_ocr(["P<UTOERIKSSON<<ANNA<MARIA<<<<<<<K<<<<<<<", "L898902C36UT07408122F1204159ZE184226B<<<<10"])
+    assert res["valid"] and res["corrected"] and res["full_name"] == "Anna Maria Eriksson" and res["nationality"] == "UTO"
+    # A letter O read inside the digits of the document number.
+    res = mrz.parse_ocr(["P<NLDMEULENDIJK<<LOES<ALBERTINE<<<<<<<<<<<<<", "XA00O00148NLD7110195F0604121123456782<<<<<02"])
+    assert res["valid"] and res["doc_number"] == "XA0000014"
+    # A wrong digit that no look-alike explains stays wrong and is reported as not valid.
+    res = mrz.parse_ocr(["P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<", "L898902C36UTO7408722F1204159ZE184226B<<<<<10"])
+    assert res["ok"] and not res["valid"]
+    assert mrz.parse_ocr(["HELLO WORLD"])["ok"] is False
+
+
+def test_mrz_td1_card_from_a_picture():
+    from fr_engine import mrz
+
+    res = mrz.parse_ocr(["I<UTOD231458907<<<<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<6", "ERIKSSON<<ANNA<MARIA<<<<<<<<<<"])
+    assert res["valid"] and res["format"] == "TD1" and res["doc_number"] == "D23145890" and res["surname"] == "Eriksson"
+
+
+# ---------------------------------------------------------------- market rules
+def test_visit_exit_without_checkout():
+    from fr_engine.journey import Visits
+
+    v = Visits()
+    assert not v.seen("u1", "exit", 0)            # walking in through the door
+    assert not v.seen("u1", "sales", 10)
+    assert v.seen("u1", "exit", 60)               # out again without a checkout
+    assert not v.seen("u1", "exit", 61)           # one alert per visit
+    assert not v.seen("u2", "sales", 0) and not v.seen("u2", "checkout", 50) and not v.seen("u2", "exit", 60)
+    assert not v.seen("u3", "sales", 0) and not v.seen("u3", "exit", 30, has_checkout=False)  # no checkout zone set up
+    # Back later the same day: a new visit, judged on its own.
+    assert not v.seen("u2", "sales", 500) and v.seen("u2", "exit", 560)
+    # Long after the visit window everything starts afresh.
+    assert not v.seen("u1", "exit", 60 + 181 * 60)
+
+
+def _pose(l_wrist, r_wrist=(130, 190), l_elbow=None, r_elbow=(128, 150)):
+    import numpy as np
+
+    pts = np.zeros((17, 2), np.float32)
+    pts[5], pts[6], pts[11], pts[12] = (80, 100), (120, 100), (85, 200), (115, 200)  # shoulders, hips
+    pts[9], pts[10] = l_wrist, r_wrist
+    pts[7] = l_elbow if l_elbow is not None else ((80 + l_wrist[0]) / 2 - 12, (100 + l_wrist[1]) / 2 + 12)
+    pts[8] = r_elbow
+    return pts, np.ones(17, np.float32)
+
+
+def test_gesture_reach_then_hide_is_counted_and_idle_arms_are_not():
+    from fr_engine.gesture import GestureWatch
+
+    g, t = GestureWatch(), 0.0
+    fired = False
+    for _ in range(2):  # two reach-and-hide sequences
+        for _ in range(4):
+            fired |= g.update(*_pose((-15, 105)), t)         # arm stretched out to the side
+            t += 0.15
+        for _ in range(6):
+            fired |= g.update(*_pose((95, 160), l_elbow=(60, 150)), t)   # hand at the trunk, elbow bent
+            t += 0.15
+        for _ in range(3):
+            fired |= g.update(*_pose((70, 205), l_elbow=(76, 152)), t)   # arm hangs again
+            t += 0.15
+    assert fired
+    idle, fired = GestureWatch(), False
+    for i in range(200):  # arms hanging, a person just standing
+        fired |= idle.update(*_pose((72, 205), l_elbow=(76, 152)), i * 0.15)
+    assert not fired
+    # A hand that was at the body all along (phone in front of the chest) without reaching first.
+    still, fired = GestureWatch(), False
+    for i in range(200):
+        fired |= still.update(*_pose((95, 160), l_elbow=(60, 150)), i * 0.15)
+    assert not fired
+
+
+def test_database_of_an_older_version_gains_new_columns(tmp_path):
+    import sqlite3
+
+    from sqlalchemy import select
+
+    from fr_engine.store import Zone, open_db
+
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE zones (id INTEGER PRIMARY KEY, name VARCHAR(120), restricted BOOLEAN, dwell_limit_s INTEGER)")
+    con.execute("INSERT INTO zones (name, restricted, dwell_limit_s) VALUES ('Lobby', 0, 0)")
+    con.commit()
+    con.close()
+    Session = open_db(f"sqlite:///{path.as_posix()}")
+    with Session() as db:
+        z = db.scalars(select(Zone)).one()
+        assert z.name == "Lobby" and z.kind == "normal"

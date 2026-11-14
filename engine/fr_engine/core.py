@@ -15,7 +15,9 @@ from sqlalchemy import delete, func, select
 from . import hardware, rules, vision
 from .config import Paths, Settings
 from .gallery import Gallery
+from .journey import Visits
 from .models import Embedder, FaceDetector, Liveness, PersonDetector
+from .readers import PassportHub
 from .store import (Camera, Embedding, Event, FaceSample, Person, Setting, Vault, Zone, open_db, utcnow)
 
 if TYPE_CHECKING:
@@ -58,18 +60,26 @@ class Core:
         self._model_lock = threading.RLock()
         self._reembed_lock = threading.Lock()
         self._generation = 0
-        self.loading = False
-        self._unknowns: deque[tuple[float, int, int, dict]] = deque(maxlen=200)  # (time, camera, id, vectors)
+        self._loaders = 0  # model loads in progress (a profile change can start one while another runs)
+        self._unknowns: deque[tuple[float, int, int, dict]] = deque(maxlen=3000)  # (time, camera, id, vectors)
+        self.visits = Visits()
+        self.pose = None
+        self._ocr = None
+        self._ocr_failed = False
+        self._ocr_lock = threading.Lock()
+        self.passports = PassportHub(self)
         self._unknown_seq = 0
         self._stop = threading.Event()
+        self._serving = load_models
         self.refresh_caches()
         if load_models:
             # Models load in the background: building TensorRT engines on first start can take many
             # minutes, and the console must be reachable (and show that) in the meantime.
-            self.loading = True
+            self._loaders = 1
             self.sync_cameras()
-            threading.Thread(target=self.load_models, daemon=True, name="load-models").start()
+            threading.Thread(target=self.load_models, args=(True,), daemon=True, name="load-models").start()
             threading.Thread(target=self._housekeeping, daemon=True, name="housekeeping").start()
+            self.passports.restart()
 
     # ------------------------------------------------------------ settings
     def _load_settings(self) -> Settings:
@@ -78,11 +88,16 @@ class Core:
             return Settings.model_validate(row.value) if row else Settings()
 
     def save_settings(self, new: Settings) -> None:
-        profile_changed = new.profile != self.settings.profile
+        old = self.settings
+        profile_changed = new.profile != old.profile
         self.settings = new
         with self.Session() as db:
             db.merge(Setting(key="settings", value=new.model_dump()))
             db.commit()
+        if new.site_mode != old.site_mode:
+            self.visits.forget()
+        if new.passport != old.passport and self._serving:
+            self.passports.restart()
         if profile_changed:
             threading.Thread(target=self.load_models, daemon=True).start()
 
@@ -90,6 +105,27 @@ class Core:
     @property
     def ready(self) -> bool:
         return bool(self.person and self.face and self.embedders)
+
+    @property
+    def loading(self) -> bool:
+        return self._loaders > 0
+
+    @property
+    def has_checkout(self) -> bool:
+        return any(z.kind == "checkout" for z in self.zones.values())
+
+    def mrz_reader(self):
+        """The reader for passport pictures, loaded the first time it is needed."""
+        with self._ocr_lock:
+            if self._ocr is None and not self._ocr_failed:
+                try:
+                    from .ocr import MrzReader
+
+                    self._ocr = MrzReader(self.paths.models_dir)
+                except Exception:  # noqa: BLE001
+                    self._ocr_failed = True
+                    log.exception("the passport picture reader could not be loaded")
+            return self._ocr
 
     @property
     def state(self) -> str:
@@ -102,10 +138,19 @@ class Core:
         return {e.tag: (w if e.family == "lvface" else 1.0 - w) for e in self.embedders} \
             if len(self.embedders) > 1 else {e.tag: 1.0 for e in self.embedders}
 
-    def load_models(self) -> None:
+    def load_models(self, counted: bool = False) -> None:
         """(Re)load the models for the selected profile, then bring the gallery in line."""
+        if not counted:
+            with self._lock:
+                self._loaders += 1
+        try:
+            self._load_models()
+        finally:
+            with self._lock:
+                self._loaders = max(0, self._loaders - 1)
+
+    def _load_models(self) -> None:
         with self._model_lock:
-            self.loading = True
             wanted = self.settings.profile
             profile = hardware.auto_profile(self.hw) if wanted == "auto" else wanted
             files = hardware.resolve(profile, self.paths.models_dir)
@@ -140,10 +185,15 @@ class Core:
             self.flip_tta = files["flip_tta"]
             for w in list(self.workers.values()):
                 w.reset_tracks()
-        try:
-            self.reembed()
-        finally:
-            self.loading = False
+            if self.pose is None:
+                try:
+                    from .pose import PoseEstimator, find_model
+
+                    path = find_model(self.paths.models_dir)
+                    self.pose = PoseEstimator(path) if path else None
+                except Exception:  # noqa: BLE001 - the gesture rule is simply not available then
+                    log.exception("pose model failed to load")
+        self.reembed()
 
     # ------------------------------------------------------------- gallery
     def refresh_caches(self) -> None:
@@ -151,7 +201,7 @@ class Core:
             self.people = {p.id: rules.PersonInfo(p.id, p.full_name, p.category, p.watchlist,
                                                   tuple(p.allowed_zones or ()), p.valid_until)
                            for p in db.scalars(select(Person))}
-            self.zones = {z.id: rules.ZoneInfo(z.id, z.name, z.restricted, z.dwell_limit_s)
+            self.zones = {z.id: rules.ZoneInfo(z.id, z.name, z.restricted, z.dwell_limit_s, z.kind or "normal")
                           for z in db.scalars(select(Zone))}
 
     def reembed(self) -> None:
@@ -219,7 +269,11 @@ class Core:
         if len(boxes) == 0:
             raise EnrollError("no_face")
         if len(boxes) > 1:
-            raise EnrollError("multiple_faces", count=int(len(boxes)))
+            if source != "passport":
+                raise EnrollError("multiple_faces", count=int(len(boxes)))
+            # A passport page often repeats the photo as a small ghost image: the large one is the portrait.
+            i = int(np.argmax((boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])))
+            boxes, scores, kps = boxes[i:i + 1], scores[i:i + 1], kps[i:i + 1]
         aligned = vision.align(bgr, kps[0])
         ada = next((e for e in self.embedders if e.family == "adaface"), None)
         vecs: dict[str, np.ndarray] = {}
@@ -230,7 +284,9 @@ class Core:
             if emb is ada and norms[0] > 2:
                 ada_norm = float(norms[0])
         q = vision.quality(aligned, boxes[0], kps[0], float(scores[0]), ada_norm)
-        if q < cfg.enroll_quality_min:
+        # A printed portrait is never as sharp as a live face; it is accepted a little below the usual bar.
+        q_min = max(cfg.quality_min, cfg.enroll_quality_min - 0.15) if source == "passport" else cfg.enroll_quality_min
+        if q < q_min:
             raise EnrollError("low_quality", quality=round(q, 3))
         if source == "webcam" and cfg.liveness_on_enroll and self.spoof is not None:
             live = self.spoof(bgr, boxes[0])
@@ -268,9 +324,17 @@ class Core:
             return True
 
     def unknown_identity(self, camera_id: int, vecs: dict) -> int:
-        """A number for an unknown face, reused while the same face keeps turning up on this camera."""
+        """A number for an unknown face, reused while the same face keeps turning up.
+
+        Normally per camera and for a short while (it only stops repeated events). In market
+        mode with the exit rule it holds for the whole visit and across cameras, so a visitor
+        can be followed from the sales floor to the exit.
+        """
         now = time.time()
         window = max(60.0, float(self.settings.recognition.event_cooldown_seconds))
+        everywhere = self.settings.site_mode == "market" and self.settings.market.exit_rule
+        if everywhere:
+            window = self.settings.market.visit_minutes * 60.0
         weights = self.weights()
         total = sum(weights.get(t, 1.0) for t in vecs) or 1.0
         with self._lock:
@@ -278,7 +342,7 @@ class Core:
                 for ts, cam, uid, old in reversed(self._unknowns):
                     if now - ts > window:
                         break
-                    if cam != camera_id or set(old) != set(vecs):
+                    if (cam != camera_id and not everywhere) or set(old) != set(vecs):
                         continue
                     sim = sum(weights.get(t, 1.0) * float(old[t] @ vecs[t]) for t in vecs) / total
                     if sim >= self.settings.recognition.accept_similarity:
@@ -358,6 +422,7 @@ class Core:
 
     def shutdown(self) -> None:
         self._stop.set()
+        self.passports.stop()
         workers = list(self.workers.values())
         for w in workers:
             w.stop()

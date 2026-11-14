@@ -35,7 +35,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.2.2", "site_mode": "market"}
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.3.0", "site_mode": "market"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
     assert client.get("/api/me").status_code == 401
@@ -118,3 +118,72 @@ def test_mrz_endpoint_and_events_socket(client):
     with client.websocket_connect("/api/ws/events") as ws:
         ws.send_json({"token": t["viewer"]})
         assert ws.receive_json()["type"] == "stats"
+
+
+def test_zone_kind_own_password_and_audit(client):
+    c, tokens = client, setup(client)
+    h = auth(tokens["superadmin"])
+    assert c.post("/api/zones", json={"name": "Door", "kind": "exit"}, headers=h).json()["kind"] == "exit"
+    assert c.post("/api/zones", json={"name": "Bad", "kind": "moon"}, headers=h).status_code == 422
+    assert any(z["kind"] == "exit" for z in c.get("/api/zones", headers=h).json())
+    assert c.post("/api/me/password", json={"current": "wrong", "new": "another-pass-1"}, headers=h).status_code == 422
+    assert c.get("/api/audit", headers=h).status_code == 200
+    assert c.get("/api/audit", headers=auth(tokens["admin"])).status_code == 403
+    assert c.post("/api/passport/read", files={"file": ("p.jpg", b"x", "image/jpeg")}, headers=auth(tokens["viewer"])).status_code == 403
+    ok = c.post("/api/me/password", json={"current": "password-123", "new": "another-pass-1"}, headers=auth(tokens["viewer"]))
+    assert ok.status_code == 200
+    assert c.post("/api/login", json={"username": "viewer", "password": "another-pass-1"}).status_code == 200
+
+
+def test_passport_picture_is_read_and_folder_and_serial_readers_work(client, tmp_path):
+    import os
+    import time
+    from pathlib import Path
+
+    c, tokens = client, setup(client)
+    h, core = auth(tokens["admin"]), client.core
+    page = (Path(__file__).parent / "data" / "specimen_td3.jpg").read_bytes()
+    r = c.post("/api/passport/read", files={"file": ("p.jpg", page, "image/jpeg")}, headers=h).json()
+    assert r["ok"] and r["valid"], r
+    assert r["full_name"] == "Anna Maria Specimen" and r["doc_number"] == "X1234567" and r["birth_date"] == "1985-04-12"
+    assert c.get(f"/api/passport/reads/{r['id']}/image.jpg", headers=h).status_code == 200
+    assert c.get("/api/passport/reads/9999/image.jpg", headers=h).status_code == 404
+    upside_down = c.post("/api/passport/read", files={"file": ("p.jpg", _rotated(page), "image/jpeg")}, headers=h).json()
+    assert upside_down["valid"] and upside_down["rotation"] == 180
+
+    # A reader's own software saves scans into a folder; a serial reader sends text.
+    if not hasattr(os, "openpty"):
+        return
+    folder = tmp_path / "scans"
+    folder.mkdir()
+    master, slave = os.openpty()
+    s = core.settings.model_copy(deep=True)
+    s.passport.watch_folder, s.passport.serial_port = str(folder), os.ttyname(slave)
+    core._serving = True
+    core.save_settings(s)
+    try:
+        time.sleep(0.5)
+        before = core.passports.seq
+        (folder / "scan1.jpg").write_bytes(page)
+        (folder / "scan2.txt").write_text("P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<\nL898902C36UTO7408122F1204159ZE184226B<<<<<10\n")
+        os.write(master, b"I<UTOD231458907<<<<<<<<<<<<<<<\r7408122F1204159UTO<<<<<<<<<<<6\rERIKSSON<<ANNA<MARIA<<<<<<<<<<\r")
+        deadline = time.time() + 30
+        while time.time() < deadline and core.passports.seq < before + 3:
+            time.sleep(0.2)
+        got = {x["source"]: x for x in core.passports.since(before)}
+        assert set(got) == {"folder", "serial"} or len(core.passports.since(before)) == 3, core.passports.status
+        assert got["serial"]["doc_number"] == "D23145890" and got["serial"]["valid"]
+        st = c.get("/api/passport/status", headers=h).json()
+        assert st["serial"]["state"] == "open" and st["folder"]["state"] == "open"
+    finally:
+        core.passports.stop()
+        os.close(master)
+        os.close(slave)
+
+
+def _rotated(jpeg: bytes) -> bytes:
+    import cv2
+    import numpy as np
+
+    img = cv2.rotate(cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR), cv2.ROTATE_180)
+    return cv2.imencode(".jpg", img)[1].tobytes()

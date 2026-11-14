@@ -27,6 +27,22 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
   const [eng, setEng] = useState<EngineInfo | null>(null);
   const [pairs, setPairs] = useState<{ a: number; a_name: string; b: number; b_name: string; similarity: number }[] | null>(null);
   const [server, setServerInput] = useState(getServer());
+  const [reader, setReader] = useState<{ ports: { port: string; name: string }[]; serial: { state: string; error: string }; folder: { state: string; error: string } } | null>(null);
+  const [pw, setPw] = useState({ current: "", next: "" });
+  const loadReader = useCallback(() => { if (edit) api<typeof reader>("/api/passport/status").then(setReader).catch(() => undefined); }, [edit]);
+  useEffect(() => {
+    if (tab !== "general") return;
+    loadReader();
+    const timer = setInterval(loadReader, 4000);
+    return () => clearInterval(timer);
+  }, [tab, loadReader]);
+  const changePassword = async () => {
+    if (pw.next.length < 8) return toast(t("err.password_short"), "alert");
+    try { await api("/api/me/password", { method: "POST", json: { current: pw.current, new: pw.next } }); setPw({ current: "", next: "" }); toast(t("set.saved")); }
+    catch (e) { toast(errorText(e, t), "alert"); }
+  };
+  const readerChip = (x?: { state: string; error: string }) => x && x.state !== "off" && (
+    <span className={`chip ${x.state === "open" ? "" : "warn"}`} title={x.error}>{t(x.state === "open" ? "st.reader_open" : "st.reader_error")}</span>);
 
   useEffect(() => { if (settings && !s) setS(settings); }, [settings, s]);
   const loadEngine = useCallback(() => {
@@ -88,6 +104,63 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
                 onChange={(e) => setS({ ...s, storage: { retention_days: Number(e.target.value) || 30 } })}
                 onBlur={() => edit && save(s)} />
             </Field>
+          </section>
+          {s.site_mode === "market" && s.market && (
+            <section className="glass panel col" style={{ flex: "1 1 340px" }}>
+              <h2 style={{ fontSize: 18 }}>{t("set.market")}</h2>
+              <Switch label={t("set.exit_rule")} checked={s.market.exit_rule} disabled={!edit} onChange={(v) => save({ ...s, market: { ...s.market, exit_rule: v } })} />
+              <Field label={t("set.visit_minutes")}>
+                <input className="input mono" type="number" min={10} max={1440} disabled={!edit} value={s.market.visit_minutes}
+                  onChange={(e) => setS({ ...s, market: { ...s.market, visit_minutes: Number(e.target.value) || 180 } })} onBlur={() => edit && save(s)} />
+              </Field>
+              <Switch label={t("set.gesture")} checked={s.market.gesture} disabled={!edit} onChange={(v) => save({ ...s, market: { ...s.market, gesture: v } })} />
+              <div className="col" style={{ gap: 8 }}>
+                <span className="small mute" style={{ fontWeight: 500 }}>{t("set.gesture_sens")}</span>
+                <Seg value={s.market.gesture_sensitivity} onChange={(v) => edit && save({ ...s, market: { ...s.market, gesture_sensitivity: v } })}
+                  options={["low", "medium", "high"].map((x) => ({ value: x, label: t(`sens.${x}`) }))} />
+                <span className="tiny mute">{t("set.gesture_hint")}</span>
+              </div>
+            </section>
+          )}
+          {edit && s.passport && (
+            <section className="glass panel col" style={{ flex: "1 1 340px" }}>
+              <h2 style={{ fontSize: 18 }}>{t("set.passport")}</h2>
+              <p className="small mute">{t("set.reader_keyboard")}</p>
+              <Field plain label={t("set.serial_port")}>
+                <div className="row">
+                  <div className="grow">
+                    <Select label={t("set.serial_port")} value={s.passport.serial_port} onChange={(v) => save({ ...s, passport: { ...s.passport, serial_port: v } })}
+                      options={[{ value: "", label: t("set.serial_none") },
+                        ...(reader?.ports ?? []).map((p) => ({ value: p.port, label: p.name === p.port ? p.port : `${p.port} · ${p.name}` })),
+                        ...(s.passport.serial_port && !(reader?.ports ?? []).some((p) => p.port === s.passport.serial_port) ? [{ value: s.passport.serial_port, label: s.passport.serial_port }] : [])]} />
+                  </div>
+                  {readerChip(reader?.serial)}
+                </div>
+              </Field>
+              {s.passport.serial_port && (
+                <Field plain label={t("set.serial_baud")}>
+                  <Select label={t("set.serial_baud")} value={s.passport.serial_baud} onChange={(v) => save({ ...s, passport: { ...s.passport, serial_baud: v } })}
+                    options={[9600, 19200, 38400, 57600, 115200].map((b) => ({ value: b, label: String(b) }))} />
+                </Field>
+              )}
+              <Field label={t("set.watch_folder")} hint={t("set.watch_folder_hint")}>
+                <input className="input mono" value={s.passport.watch_folder} onChange={(e) => setS({ ...s, passport: { ...s.passport, watch_folder: e.target.value } })}
+                  onBlur={() => save(s)} />
+              </Field>
+              <div className="row">{readerChip(reader?.folder)}</div>
+            </section>
+          )}
+          <section className="glass panel col" style={{ flex: "1 1 340px" }}>
+            <h2 style={{ fontSize: 18 }}>{t("set.password")}</h2>
+            <Field label={t("set.password_current")}>
+              <input className="input" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
+            </Field>
+            <Field label={t("set.password_new")} hint={t("err.password_short")}>
+              <input className="input" type="password" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
+            </Field>
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button className="btn primary" disabled={!pw.current || !pw.next} onClick={changePassword}>{t("save")}</button>
+            </div>
           </section>
         </div>
       )}

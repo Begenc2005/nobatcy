@@ -81,8 +81,28 @@ def selftest(paths: Paths, profile: str = "auto", runs: int = 5) -> dict:
               lambda m: m(frame[:640, :640], 0.5, 640))
     for r in files["recognizers"]:
         timed(Path(r).name, lambda r=r: models.Embedder(md / r, chain), lambda m: m.embed([crop]))
+    # The models that ship inside the engine: the passport picture reader and the body pose model.
+    out["builtin"] = {}
+    try:
+        from .ocr import MrzReader
+
+        t0 = time.time()
+        MrzReader(md).read(frame)
+        out["builtin"]["passport_reader"] = {"ok": True, "ms": round(1000 * (time.time() - t0))}
+    except Exception as exc:  # noqa: BLE001
+        out["builtin"]["passport_reader"] = {"ok": False, "error": str(exc)[-300:]}
+    try:
+        from .pose import PoseEstimator, find_model
+
+        pose = PoseEstimator(find_model(md))
+        t0 = time.time()
+        pose(frame, (400, 100, 700, 700))
+        out["builtin"]["pose"] = {"ok": True, "ms": round(1000 * (time.time() - t0))}
+    except Exception as exc:  # noqa: BLE001
+        out["builtin"]["pose"] = {"ok": False, "error": str(exc)[-300:]}
     out["complete"] = complete
-    out["ok"] = bool(out["models"]) and all("error" not in e for e in out["models"].values())
+    out["ok"] = (bool(out["models"]) and all("error" not in e for e in out["models"].values())
+                 and all(b["ok"] for b in out["builtin"].values()))
     return out
 
 
@@ -100,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("zip")
     r = sub.add_parser("reset-password", help="set a new password for an account")
     r.add_argument("username")
+    rp = sub.add_parser("read-passport", help="read the MRZ from a picture of a passport or ID card and print the fields")
+    rp.add_argument("image")
     pr = sub.add_parser("probe", help=argparse.SUPPRESS)  # internal: one provider, in a process of its own
     pr.add_argument("name")
     pr.add_argument("options")
@@ -132,6 +154,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"hardware": hw.to_dict(), "auto_profile": hardware.auto_profile(hw),
                           "models_dir": str(paths.models_dir)}, indent=2))
         return 0
+    if args.cmd == "read-passport":
+        import cv2
+        import numpy as np
+
+        from .ocr import MrzReader
+
+        img = cv2.imdecode(np.fromfile(args.image, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            print(json.dumps({"ok": False, "error": "bad_image"}))
+            return 1
+        res = MrzReader(paths.models_dir).read(img)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("valid") else 1
     if args.cmd == "selftest":
         report = selftest(paths, args.profile, args.runs)
         text = json.dumps(report, indent=2)
