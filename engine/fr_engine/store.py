@@ -18,7 +18,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 ROLES = ("superadmin", "admin", "viewer")
 CATEGORIES = ("guest", "staff", "vip", "visitor", "supplier", "watchlist")
-ZONE_KINDS = ("normal", "sales", "checkout", "exit")
+ZONE_KINDS = ("normal", "sales", "checkout", "exit", "guests", "vip", "staff")  # market kinds, then hotel kinds
 
 
 def utcnow() -> datetime:
@@ -54,7 +54,7 @@ class Zone(Base):
     restricted: Mapped[bool] = mapped_column(Boolean, default=False)
     dwell_limit_s: Mapped[int] = mapped_column(Integer, default=0)  # 0 = no dwell rule
     # What the cameras of this zone look at; the market rules follow a visitor from one kind to the next.
-    kind: Mapped[str] = mapped_column(String(16), default="normal")  # normal | sales | checkout | exit
+    kind: Mapped[str] = mapped_column(String(16), default="normal")  # see rules.MARKET_KINDS / rules.HOTEL_KINDS
 
 
 class Camera(Base):

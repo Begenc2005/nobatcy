@@ -55,7 +55,7 @@ function WebcamCapture({ onShot, onClose, doc }: { onShot: (b: Blob) => void; on
 function PersonModal({ id, start, read, zones, onClose, onChanged }: {
   id: number | null; start: string | null; read?: PassportRead | null; zones: Zone[]; onClose: () => void; onChanged: () => void;
 }) {
-  const { t, can, toast } = useApp();
+  const { t, can, toast, settings } = useApp();
   const edit = can("admin");
   const [p, setP] = useState<Partial<Person>>(blank());
   const [pid, setPid] = useState<number | null>(id);
@@ -178,7 +178,9 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
     catch (e) { toast(errorText(e, t), "alert"); }
   };
   const set = (k: keyof Person) => (e: { target: { value: string } }) => setP({ ...p, [k]: e.target.value });
-  const restricted = zones.filter((z) => z.restricted);
+  // Zones with an entry rule; a person can be let into single ones here.
+  const hotel = settings?.site_mode !== "market";
+  const restricted = zones.filter((z) => z.restricted || (hotel && ["guests", "vip", "staff"].includes(z.kind)));
 
   return (
     <Modal wide title={pid ? p.full_name || t("people.edit") : t("people.add")} onClose={onClose}

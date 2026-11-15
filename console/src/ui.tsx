@@ -117,7 +117,17 @@ export function Select<T extends string | number>({ value, options, onChange, la
   pill?: ReactNode; disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [inline, setInline] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  // In a short dialog the list would be cut off at the dialog's edge: there it opens in the flow
+  // of the form instead, and the dialog grows with it.
+  useLayoutEffect(() => {
+    if (!open) { setInline(false); return; }
+    const menu = root.current?.querySelector<HTMLElement>(".menu");
+    const box = root.current?.closest<HTMLElement>(".modal");
+    if (menu && box && menu.getBoundingClientRect().top + menu.scrollHeight > box.getBoundingClientRect().bottom - 8) setInline(true);
+  }, [open]);
+  useEffect(() => { if (inline) root.current?.querySelector<HTMLElement>(".menu")?.scrollIntoView({ block: "nearest" }); }, [inline]);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
@@ -147,7 +157,7 @@ export function Select<T extends string | number>({ value, options, onChange, la
         {!pill && <Icon name="chevron" size={18} />}
       </button>
       {open && (
-        <div className={`menu glass pop${pill ? "" : " wide"}`} role="listbox" aria-label={label}>
+        <div className={`menu glass pop${pill ? "" : " wide"}${inline ? " inline" : ""}`} role="listbox" aria-label={label}>
           {options.map((o) => (
             <button key={String(o.value)} type="button" role="option" aria-selected={o.value === value}
               onClick={() => { onChange(o.value); setOpen(false); }}>{o.label}</button>

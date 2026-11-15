@@ -35,7 +35,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.3.0", "site_mode": "market"}
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.3.1", "site_mode": "market"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
     assert client.get("/api/me").status_code == 401
@@ -125,6 +125,12 @@ def test_zone_kind_own_password_and_audit(client):
     h = auth(tokens["superadmin"])
     assert c.post("/api/zones", json={"name": "Door", "kind": "exit"}, headers=h).json()["kind"] == "exit"
     assert c.post("/api/zones", json={"name": "Bad", "kind": "moon"}, headers=h).status_code == 422
+    # This site was set up as a market: hotel zone types do not belong here, and the site type is fixed.
+    assert c.post("/api/zones", json={"name": "Floor 2", "kind": "guests"}, headers=h).json()["detail"] == "bad_zone_kind"
+    s = c.get("/api/settings", headers=h).json()
+    assert c.put("/api/settings", json={**s, "site_mode": "hotel"}, headers=h).json()["detail"] == "mode_locked"
+    assert c.put("/api/settings", json=s, headers=h).status_code == 200
+    assert c.get("/api/settings", headers=h).json()["site_mode"] == "market"
     assert any(z["kind"] == "exit" for z in c.get("/api/zones", headers=h).json())
     assert c.post("/api/me/password", json={"current": "wrong", "new": "another-pass-1"}, headers=h).status_code == 422
     assert c.get("/api/audit", headers=h).status_code == 200

@@ -81,6 +81,7 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
                   <Seg value={form.site_mode} onChange={(v) => setForm({ ...form, site_mode: v })}
                     options={[{ value: "hotel", label: t("mode.hotel") }, { value: "market", label: t("mode.market") }]} />
                   <span className="tiny mute">{t(`modedesc.${form.site_mode}`)}</span>
+                  <span className="tiny" style={{ fontWeight: 600 }}>{t("auth.site_mode_once")}</span>
                 </div>
                 <Field label={t("auth.display_name")}><input className="input" value={form.display_name} onChange={set("display_name")} /></Field>
               </>

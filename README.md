@@ -108,6 +108,25 @@ Every release build runs, on GitHub's machines:
 GitHub's machines have no graphics card, so inference on a physical GPU is not part of the build. Run `selftest` on
 the target PC to confirm it.
 
+## Hotel or market
+
+The site type is chosen once, on the first-run setup screen, and cannot be changed afterwards: zones, rules and
+settings are built on it. A hotel has hotel zones, a market has market zones.
+
+## Hotel zones
+
+Each zone says who belongs there (Cameras > Zones):
+
+| Zone type | Who may be there |
+| --- | --- |
+| Public area | everyone |
+| Guest area | guests, VIP, staff |
+| VIP area | VIP, staff |
+| Staff only | staff |
+
+Anyone else, and any unknown face, raises an alert. A single person can be let into single zones from their own
+profile ("Zones this person is let into in addition") - a supplier into the kitchen, a visitor onto one floor.
+
 ## Market rules
 
 In Market mode each zone has a kind - sales floor, checkout or exit (Cameras > Zones):

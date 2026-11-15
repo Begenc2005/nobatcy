@@ -89,13 +89,11 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
           <section className="glass panel col" style={{ flex: "1 1 340px" }}>
             <div className="col" style={{ gap: 8 }}>
               <span className="small mute" style={{ fontWeight: 500 }}>{t("set.site_mode")}</span>
-              <div className="row wrap">
-                {(["hotel", "market"] as const).map((m) => (
-                  <button key={m} className="profile-card" disabled={!edit} aria-pressed={s.site_mode === m} onClick={() => save({ ...s, site_mode: m })}>
-                    <b>{t(`mode.${m}`)}</b><span className="tiny mute">{t(`modedesc.${m}`)}</span>
-                  </button>
-                ))}
+              <div className="row wrap" style={{ gap: 10 }}>
+                <span className="chip">{t(`mode.${s.site_mode}`)}</span>
+                <span className="small">{t(`modedesc.${s.site_mode}`)}</span>
               </div>
+              <span className="tiny mute">{t("set.mode_locked")}</span>
             </div>
             <Switch label={t("set.alert_sound")} checked={s.rules.alert_sound} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_sound: v } })} />
             <Switch label={t("set.alert_unknown")} checked={s.rules.alert_unknown_everywhere} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_unknown_everywhere: v } })} />

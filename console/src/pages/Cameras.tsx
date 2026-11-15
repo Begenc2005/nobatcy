@@ -5,7 +5,15 @@ import { errorText, Field, Icon, Modal, Select, Switch, useApp } from "../ui";
 const DOT: Record<string, string> = { online: "on", offline: "off", connecting: "wait", disabled: "" };
 
 export default function Cameras() {
-  const { t, can, toast } = useApp();
+  const { t, can, toast, settings } = useApp();
+  // A hotel has hotel zones, a market has market zones (the site type is fixed at setup).
+  const hotel = settings?.site_mode !== "market";
+  const KINDS = hotel ? ["normal", "guests", "vip", "staff"] : ["normal", "sales", "checkout", "exit"];
+  const kindOf = (z: Partial<Zone>) => {
+    const k = KINDS.includes(z.kind ?? "") ? (z.kind as string) : "normal";
+    return hotel && k === "normal" && z.restricted ? "staff" : k;
+  };
+  const kindLabel = (k: string) => t(hotel && k === "normal" ? "zonekind.public" : `zonekind.${k}`);
   const edit = can("admin");
   const [cams, setCams] = useState<Camera[] | null>(null);
   const [zones, setZones] = useState<Zone[]>([]);
@@ -28,7 +36,9 @@ export default function Cameras() {
   }), () => setCam(null));
   const saveZone = () => zone && run(() => api(zone.id ? `/api/zones/${zone.id}` : "/api/zones", {
     method: zone.id ? "PATCH" : "POST",
-    json: { name: zone.name, restricted: zone.restricted ?? false, dwell_limit_s: Number(zone.dwell_limit_s) || 0, kind: zone.kind ?? "normal" },
+    json: hotel
+      ? { name: zone.name, restricted: kindOf(zone) === "staff", dwell_limit_s: 0, kind: kindOf(zone) }
+      : { name: zone.name, restricted: zone.restricted ?? false, dwell_limit_s: Number(zone.dwell_limit_s) || 0, kind: kindOf(zone) },
   }), () => setZone(null));
   const testCam = async () => {
     setTest(t("loading"));
@@ -76,8 +86,8 @@ export default function Cameras() {
             <span className="col grow" style={{ gap: 6 }}>
               <b className="ellipsis">{z.name}</b>
               <span className="row wrap" style={{ gap: 6 }}>
-                {z.kind && z.kind !== "normal" && <span className="chip">{t(`zonekind.${z.kind}`)}</span>}
-                {z.restricted && <span className="chip red">{t("rule.unauthorized_zone")}</span>}
+                {(hotel || kindOf(z) !== "normal") && <span className={`chip${kindOf(z) === "normal" ? " plain" : ""}`}>{kindLabel(kindOf(z))}</span>}
+                {!hotel && z.restricted && <span className="chip red">{t("rule.unauthorized_zone")}</span>}
                 {z.dwell_limit_s > 0 && <span className="chip warn mono">{z.dwell_limit_s}s</span>}
               </span>
             </span>
@@ -117,14 +127,17 @@ export default function Cameras() {
           <button className="btn primary" disabled={!zone.name?.trim()} onClick={saveZone}>{t("save")}</button>
         </>}>
           <Field label={t("name")}><input className="input" value={zone.name ?? ""} onChange={(e) => setZone({ ...zone, name: e.target.value })} /></Field>
-          <Switch label={t("zone.restricted")} checked={!!zone.restricted} onChange={(v) => setZone({ ...zone, restricted: v })} />
-          <Field plain label={t("zone.kind")} hint={t("zone.kind_hint")}>
-            <Select label={t("zone.kind")} value={zone.kind ?? "normal"} onChange={(v) => setZone({ ...zone, kind: v })}
-              options={["normal", "sales", "checkout", "exit"].map((k) => ({ value: k, label: t(`zonekind.${k}`) }))} />
+          {!hotel && <Switch label={t("zone.restricted")} checked={!!zone.restricted} onChange={(v) => setZone({ ...zone, restricted: v })} />}
+          <Field plain label={t(hotel ? "zone.who" : "zone.kind")} hint={t(hotel ? "zone.kind_hint_hotel" : "zone.kind_hint")}>
+            <Select label={t(hotel ? "zone.who" : "zone.kind")} value={kindOf(zone)}
+              onChange={(v) => setZone({ ...zone, kind: v, restricted: hotel ? v === "staff" : zone.restricted })}
+              options={KINDS.map((k) => ({ value: k, label: kindLabel(k) }))} />
           </Field>
-          <Field label={t("zone.dwell")} hint={t("zone.dwell_hint")}>
-            <input className="input mono" type="number" min={0} value={zone.dwell_limit_s ?? 0} onChange={(e) => setZone({ ...zone, dwell_limit_s: Number(e.target.value) })} />
-          </Field>
+          {!hotel && (
+            <Field label={t("zone.dwell")} hint={t("zone.dwell_hint")}>
+              <input className="input mono" type="number" min={0} value={zone.dwell_limit_s ?? 0} onChange={(e) => setZone({ ...zone, dwell_limit_s: Number(e.target.value) })} />
+            </Field>
+          )}
         </Modal>
       )}
     </>

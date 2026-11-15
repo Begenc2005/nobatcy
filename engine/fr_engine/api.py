@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select
 
-from . import __version__, mrz
+from . import __version__, mrz, rules
 from .config import Settings
 from .core import Core, EnrollError, event_dict
 from .store import (CATEGORIES, ROLES, ZONE_KINDS, Audit, Camera, Event, FaceSample, Person, Session, User, Zone,
@@ -508,8 +508,15 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         return [{"id": z.id, "name": z.name, "restricted": z.restricted, "dwell_limit_s": z.dwell_limit_s,
                  "kind": z.kind or "normal"} for z in db.scalars(select(Zone).order_by(Zone.id))]
 
+    def zone_checked(body: ZoneIn) -> ZoneIn:
+        """A hotel has hotel zones and a market has market zones."""
+        if body.kind not in rules.kinds_for(core.settings.site_mode):
+            raise HTTPException(422, "bad_zone_kind")
+        return body
+
     @app.post("/api/zones")
     def zone_create(body: ZoneIn, user: User = Depends(admin), db=Depends(db_dep)):
+        zone_checked(body)
         z = Zone(**body.model_dump())
         db.add(z)
         audit(db, user, "zone.create", body.name)
@@ -522,6 +529,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         z = db.get(Zone, zid)
         if z is None:
             raise HTTPException(404, "not_found")
+        zone_checked(body)
         for k, v in body.model_dump().items():
             setattr(z, k, v)
         audit(db, user, "zone.update", z.name)
@@ -583,6 +591,10 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
 
     @app.put("/api/settings")
     def settings_put(body: Settings, user: User = Depends(admin), db=Depends(db_dep)):
+        # Hotel or market is decided once, when the system is set up. Zones, rules and people are
+        # built on that choice, so it cannot be changed afterwards.
+        if body.site_mode != core.settings.site_mode:
+            raise HTTPException(409, "mode_locked")
         core.save_settings(body)
         audit(db, user, "settings.update")
         db.commit()

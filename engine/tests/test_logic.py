@@ -336,3 +336,29 @@ def test_database_of_an_older_version_gains_new_columns(tmp_path):
     with Session() as db:
         z = db.scalars(select(Zone)).one()
         assert z.name == "Lobby" and z.kind == "normal"
+
+
+def test_hotel_zone_types_decide_who_belongs():
+    from datetime import datetime
+
+    from fr_engine import rules
+    from fr_engine.voting import RECOGNIZED, UNKNOWN
+
+    now = datetime(2026, 1, 1)
+    who = lambda cat, zones=(): rules.PersonInfo(1, cat.title(), cat, False, tuple(zones))  # noqa: E731
+    lobby, floor, lounge, kitchen = (rules.ZoneInfo(i, n, False, 0, k) for i, (n, k) in enumerate(
+        (("Lobby", "normal"), ("Floor 2", "guests"), ("Lounge", "vip"), ("Kitchen", "staff")), start=1))
+    ev = lambda p, z: rules.evaluate("hotel", RECOGNIZED, p, z, 5, now)  # noqa: E731
+    assert all(ev(who(c), lobby) == [] for c in ("guest", "visitor", "supplier", "vip", "staff"))
+    assert ev(who("guest"), floor) == [] and ev(who("vip"), floor) == [] and ev(who("staff"), floor) == []
+    assert ev(who("visitor"), floor) == [rules.UNAUTHORIZED_ZONE] and ev(who("supplier"), floor) == [rules.UNAUTHORIZED_ZONE]
+    assert ev(who("guest"), lounge) == [rules.UNAUTHORIZED_ZONE] and ev(who("vip"), lounge) == []
+    assert ev(who("guest"), kitchen) == [rules.UNAUTHORIZED_ZONE] and ev(who("staff"), kitchen) == []
+    # One person let into one zone from the profile.
+    assert ev(who("supplier", {kitchen.id}), kitchen) == [] and ev(who("supplier", {kitchen.id}), lounge) == [rules.UNAUTHORIZED_ZONE]
+    # Unknown faces: fine in the lobby, an alert everywhere else.
+    assert rules.evaluate("hotel", UNKNOWN, None, lobby, 5, now) == []
+    assert all(rules.evaluate("hotel", UNKNOWN, None, z, 5, now) == [rules.UNKNOWN_RESTRICTED] for z in (floor, lounge, kitchen))
+    # Hotel zone types mean nothing in a market, and the other way round.
+    assert rules.evaluate("market", RECOGNIZED, who("visitor"), floor, 5, now) == []
+    assert rules.kinds_for("hotel") == rules.HOTEL_KINDS and "sales" not in rules.kinds_for("hotel")
