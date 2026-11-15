@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, getServer, setServer, type EngineInfo, type Settings } from "../api";
 import { LANG_NAMES, LANGS, type Lang } from "../i18n";
 import { errorText, Field, Seg, Select, Switch, useApp } from "../ui";
+import LicenseBox from "./License";
 
 const PROFILES = ["auto", "cpu", "light", "balanced", "ultra"];
 type Rec = Settings["recognition"];
@@ -20,9 +21,13 @@ function Slider({ label, value, min, max, step, pct, onChange, disabled }: {
 export default function SettingsPage({ theme, setTheme, setLang, onServerChange }: {
   theme: string; setTheme: (t: string) => void; setLang: (l: Lang) => void; onServerChange: () => void;
 }) {
-  const { t, lang, can, toast, settings, reloadSettings, go } = useApp();
+  const { t, lang, can, toast, settings, reloadSettings, go, user } = useApp();
   const edit = can("admin");
-  const [tab, setTab] = useState("general");
+  const [tab, setTab] = useState(() => {
+    try { const x = sessionStorage.getItem("fr.tab"); sessionStorage.removeItem("fr.tab"); return x || "general"; } catch { return "general"; }
+  });
+  const [tls, setTls] = useState<{ enabled: boolean; fingerprint?: string } | null>(null);
+  useEffect(() => { api<{ enabled: boolean; fingerprint?: string }>("/api/tls").then(setTls).catch(() => undefined); }, []);
   const [s, setS] = useState<Settings | null>(settings);
   const [eng, setEng] = useState<EngineInfo | null>(null);
   const [pairs, setPairs] = useState<{ a: number; a_name: string; b: number; b_name: string; similarity: number }[] | null>(null);
@@ -67,7 +72,7 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
     <>
       <div className="page-head">
         <h1>{t("nav.settings")}</h1>
-        <Seg value={tab} onChange={setTab} options={["general", "recognition", "engine"].map((x) => ({ value: x, label: t(`set.${x}`) }))} />
+        <Seg value={tab} onChange={setTab} options={["general", "recognition", "engine", "license"].map((x) => ({ value: x, label: t(`set.${x}`) }))} />
       </div>
       {!edit && <p className="small mute" style={{ padding: "0 6px" }}>{t("set.readonly")}</p>}
 
@@ -85,6 +90,13 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
               <input className="input mono" value={server} onChange={(e) => setServerInput(e.target.value)} />
             </Field>
             {server !== getServer() && <button className="btn" onClick={() => { setServer(server); onServerChange(); }}>{t("connect")}</button>}
+            {tls?.enabled && tls.fingerprint && (
+              <div className="col" style={{ gap: 6 }}>
+                <span className="small mute" style={{ fontWeight: 500 }}>{t("set.tls")}</span>
+                <code className="mono tiny" style={{ wordBreak: "break-all", userSelect: "all" }}>{tls.fingerprint}</code>
+                <span className="tiny mute">{t("set.tls_hint")}</span>
+              </div>
+            )}
           </section>
           <section className="glass panel col" style={{ flex: "1 1 340px" }}>
             <div className="col" style={{ gap: 8 }}>
@@ -163,6 +175,12 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
         </div>
       )}
 
+      {tab === "license" && (
+        <section className="glass panel col" style={{ maxWidth: 720 }}>
+          <h2 style={{ fontSize: 18 }}>{t("lic.title")}</h2>
+          <LicenseBox t={t} canInstall={user.role === "superadmin"} />
+        </section>
+      )}
       {tab === "recognition" && s && (
         <section className="glass panel col pop" style={{ gap: 18 }}>
           <div className="form-grid" style={{ gap: 22 }}>

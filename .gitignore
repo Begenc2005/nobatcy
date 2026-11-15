@@ -12,3 +12,8 @@ console/src-tauri/gen/
 *.onnx.tag
 *.zip
 .venv/
+
+# The vendor's licence key and register never belong in the repository.
+license_private*.pem
+licenses.csv
+*.frlic

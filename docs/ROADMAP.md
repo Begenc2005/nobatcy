@@ -29,13 +29,10 @@
   checks, chip portrait). The MRZ and the printed portrait are read from the visible-light picture.
 - **Names in the MRZ have no check digit.** Numbers and dates are verified, names cannot be. The console asks to
   check the fields, and marks reads from small pictures (under 12 pixels per character) as "read with errors".
-- **The engine speaks plain HTTP.** In Server / Station mode keep the engine and the stations on a trusted network
-  segment (or a VPN); the traffic between them, including video and sign-in tokens, is not encrypted.
 
 ## Ideas for later
 
 - Door, lock or siren control when a rule fires (relay / access-control integration).
 - Zones as polygons inside one camera picture.
-- HTTPS for the engine with a certificate the stations trust.
 - A Windows engine build on the TensorRT-RTX provider, which builds its engines in seconds instead of minutes.
 - Vendor SDK adapters (chip reading, UV / IR) once a reader model is chosen.

@@ -6,9 +6,14 @@ services:
       dockerfile: deploy/Dockerfile        # use deploy/Dockerfile.nvidia for an NVIDIA card
     restart: unless-stopped
     ports: ["8750:8750"]
+    environment:
+      # HTTPS: the address the stations use to reach this server (the host's LAN address or name),
+      # so that the engine's certificate names it. Several can be given, separated by commas.
+      FR_TLS_NAMES: "192.168.1.10"
     volumes:
       - ./data:/data
       - ./models:/models
+      - /etc/machine-id:/etc/machine-id:ro   # the licence is tied to this computer
     # For NVIDIA, also uncomment:
     # deploy:
     #   resources:

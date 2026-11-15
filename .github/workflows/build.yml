@@ -58,9 +58,13 @@ jobs:
         run: |
           docker build -q -f deploy/Dockerfile -t fr-engine:cpu .
           docker run -d --name fr -p 8750:8750 -v $PWD/ci-models:/models fr-engine:cpu
-          for i in $(seq 1 40); do curl -sf http://127.0.0.1:8750/api/health && break; sleep 2; done
-          curl -sf http://127.0.0.1:8750/api/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8750/)" = 200
+          for i in $(seq 1 40); do curl -sfk https://127.0.0.1:8750/api/health && break; sleep 2; done
+          curl -sfk https://127.0.0.1:8750/api/health
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8750/)" = 200
+          # Plain HTTP is not served, and without a licence only the licence can be installed.
+          if curl -sf -m 5 http://127.0.0.1:8750/api/health; then echo 'plain HTTP answered'; exit 1; fi
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8750/api/persons)" = 402
+          curl -sk https://127.0.0.1:8750/api/license | python3 -c "import json,sys; d=json.load(sys.stdin); print(d); assert d['state']=='none' and len(d['machine_code'])>30"
           docker exec fr fr-engine selftest --profile cpu
           docker cp engine/tests/data/specimen_td3.jpg fr:/tmp/specimen.jpg
           docker exec fr fr-engine read-passport /tmp/specimen.jpg
@@ -86,8 +90,8 @@ jobs:
           # Started as if a card were present: the GPU providers must be tried in a child process, found
           # unusable, and the engine must come up on the CPU instead of crashing.
           docker run -d --name frn -p 8751:8750 -e FR_ASSUME_GPU=nvidia -v $PWD/ci-models:/models fr-engine:nvidia
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8751/api/health && break; sleep 2; done
-          curl -sf http://127.0.0.1:8751/api/health || { docker logs frn | tail -40; exit 1; }
+          for i in $(seq 1 60); do curl -sfk https://127.0.0.1:8751/api/health && break; sleep 2; done
+          curl -sfk https://127.0.0.1:8751/api/health || { docker logs frn | tail -40; exit 1; }
           docker exec -e FR_ASSUME_GPU=nvidia frn fr-engine selftest --profile balanced | tee selftest.json
           python3 -c "import json; r = json.load(open('selftest.json')); print([(t['provider'], t['ok'], t['detail'][-160:]) for t in r['provider_tests']]); assert r['ok'] and r['provider_chain'] == ['CPUExecutionProvider']"
           docker rm -f frn
@@ -185,9 +189,9 @@ jobs:
           $ok = $false
           for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep 2
-            try { if ((Invoke-RestMethod http://127.0.0.1:8751/api/health).ok) { $ok = $true; break } } catch {}
+            try { if ((Invoke-RestMethod https://127.0.0.1:8751/api/health -SkipCertificateCheck).ok) { $ok = $true; break } } catch {}
           }
-          if ($ok) { Write-Host "health ok, console page $((Invoke-WebRequest http://127.0.0.1:8751/ -UseBasicParsing).StatusCode)" }
+          if ($ok) { Write-Host "health ok, console page $((Invoke-WebRequest https://127.0.0.1:8751/ -UseBasicParsing -SkipCertificateCheck).StatusCode)" }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           if (Test-Path smoke-data2\engine.log) { Get-Content smoke-data2\engine.log -Tail 15 }
           if (-not $ok) { exit 1 }
@@ -203,6 +207,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist-installer
 
+      - name: Licence tool for the vendor
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onefile --console --name FaceRecognition-LicenseTool --paths engine --distpath dist-vendor tools\license_tool.py | Out-Null
+          dist-vendor\FaceRecognition-LicenseTool.exe keygen --out "$env:RUNNER_TEMP\k.pem"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # A key that is not the engine's own must be refused; the window must build.
+          dist-vendor\FaceRecognition-LicenseTool.exe issue --key "$env:RUNNER_TEMP\k.pem" --machine AAAAA-AHTDD-2Z4MR-U3VBQ-AAAAA-AVQ --customer Test
+          if ($LASTEXITCODE -eq 0) { Write-Host "a foreign key was accepted"; exit 1 }
+          dist-vendor\FaceRecognition-LicenseTool.exe selfcheck
+          if ($LASTEXITCODE -ne 0) { Write-Host "the licence tool window could not be built"; exit 1 }
+
       - name: Install it and test Single PC, the desktop window, and Server mode
         shell: pwsh
         timeout-minutes: 15
@@ -217,7 +233,7 @@ jobs:
           function Wait-Engine {
             for ($i = 0; $i -lt 40; $i++) {
               Start-Sleep 2
-              try { if ((Invoke-RestMethod http://127.0.0.1:8750/api/health).ok) { return $true } } catch {}
+              try { if ((Invoke-RestMethod https://127.0.0.1:8750/api/health).ok) { return $true } } catch { $script:lastError = "$_" }
             }
             return $false
           }
@@ -227,15 +243,33 @@ jobs:
           $models = Test-Path "$env:ProgramData\FaceRecognition\models\rec\lvface_s_int8.onnx"
           Write-Host "single: engine answers=$single, console installed=$(Test-Path "$app\console\face-recognition-console.exe"), autostart=$run, models imported=$models"
 
-          # Sign in through the API and wait until the installed engine has loaded the models.
-          $login = Invoke-RestMethod http://127.0.0.1:8750/api/setup -Method Post -ContentType "application/json" -Body '{"username":"owner","password":"demo-pass-123","display_name":"Site Owner","site_mode":"hotel"}'
-          $h = @{ Authorization = "Bearer $($login.token)" }
-          $state = ""
-          for ($i = 0; $i -lt 60; $i++) { $state = (Invoke-RestMethod http://127.0.0.1:8750/api/status -Headers $h).state; if ($state -ne "loading") { break }; Start-Sleep 2 }
-          $eng = Invoke-RestMethod http://127.0.0.1:8750/api/engine -Headers $h
-          Write-Host "installed engine: state=$state profile=$($eng.active_profile) person=$($eng.models.person.file)/$($eng.models.person.provider) gpu='$($eng.hardware.gpu_name)'"
+          # HTTPS: the calls above carry no "skip the certificate check" - Windows trusts the engine because the
+          # installer added its certificate. A fresh install has no licence: it must say so, show this computer's
+          # machine code and refuse everything else.
+          if (-not $single) { Write-Host "engine did not answer over HTTPS: $script:lastError" }
+          $boot = Invoke-RestMethod https://127.0.0.1:8750/api/bootstrap
+          $lic = Invoke-RestMethod https://127.0.0.1:8750/api/license
+          $tls = Invoke-RestMethod https://127.0.0.1:8750/api/tls
+          $refused = 0
+          try { Invoke-RestMethod https://127.0.0.1:8750/api/setup -Method Post -ContentType "application/json" -Body '{"username":"owner","password":"demo-pass-123","site_mode":"hotel"}' | Out-Null }
+          catch { $refused = [int]$_.Exception.Response.StatusCode }
+          $plain = $true
+          try { Invoke-RestMethod http://127.0.0.1:8750/api/health -TimeoutSec 5 | Out-Null } catch { $plain = $false }
+          Write-Host "licence: state=$($boot.license) machine code=$($lic.machine_code) setup without licence -> HTTP $refused; plain http answered=$plain; certificate $($tls.fingerprint)"
+          & "$app\engine\fr-engine-cli.exe" license
+          $state = if ($boot.license -eq "none" -and $lic.machine_code.Length -gt 30 -and $refused -eq 402 -and -not $plain -and $tls.enabled) { "ready" } else { "bad" }
 
-          # The desktop window: open it, sign in with the keyboard, take pictures of the screen.
+          # A station trusts a server with trust-server.ps1: take the trust away, see the connection fail, give it back.
+          & "$app\engine\fr-engine-cli.exe" tls-untrust
+          $untrusted = $false
+          try { Invoke-RestMethod https://127.0.0.1:8750/api/health -TimeoutSec 10 | Out-Null } catch { $untrusted = $true }
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$app\trust-server.ps1" -Server 127.0.0.1 -Quiet
+          $again = $false
+          try { $again = (Invoke-RestMethod https://127.0.0.1:8750/api/health -TimeoutSec 10).ok } catch { Write-Host "after trust-server: $_" }
+          Write-Host "station trust: refused without trust=$untrusted, accepted after trust-server.ps1=$again"
+          if (-not ($untrusted -and $again)) { $state = "bad" }
+
+          # The desktop window: it connects over HTTPS and shows the licence screen with this computer's machine code.
           New-Item -ItemType Directory -Force shots | Out-Null
           try { Set-DisplayResolution -Width 1600 -Height 900 -Force | Out-Null } catch { Write-Host "resolution unchanged" }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -250,10 +284,7 @@ jobs:
           try {
             $ws = New-Object -ComObject WScript.Shell
             $ws.AppActivate($console.Id) | Out-Null; Start-Sleep 1
-            Shot "console-1-sign-in"
-            [System.Windows.Forms.SendKeys]::SendWait("owner{TAB}demo-pass-123{ENTER}")
-            Start-Sleep 8
-            Shot "console-2-live"
+            Shot "console-1-licence"
           } catch { Write-Host "::warning::could not take screen pictures: $_" }
           $alive = -not $console.HasExited
           Write-Host "desktop window: running=$alive title='$((Get-Process -Id $console.Id -ErrorAction SilentlyContinue).MainWindowTitle)'"
@@ -280,6 +311,18 @@ jobs:
           files: shots/*.png
           body: Pictures of the installed desktop app taken by the build. Safe to delete.
 
+      - name: Publish the vendor's licence tool (separate release, not for customers)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vendor-tools
+          target_commitish: ${{ github.sha }}
+          name: Vendor tools - do not give to customers
+          make_latest: false
+          files: dist-vendor/FaceRecognition-LicenseTool.exe
+          body: |
+            `FaceRecognition-LicenseTool.exe` makes licences. It needs your private key file (`license_private.pem`),
+            which is not stored here. See docs/LICENSING.md. Built from ${{ github.sha }} (version ${{ env.FR_VERSION }}).
+
       - name: Publish to the release
         uses: softprops/action-gh-release@v2
         with:
@@ -293,6 +336,8 @@ jobs:
             - `FaceRecognition-Setup-${{ env.FR_VERSION }}.exe`: any PC. Uses DirectML on AMD, Intel and NVIDIA cards, or the CPU.
             - `FaceRecognition-Setup-NVIDIA-${{ env.FR_VERSION }}.exe` plus its `.bin` parts: NVIDIA cards, with TensorRT FP16.
               Download the `.exe` and every `.bin` into the same folder.
+
+            The program needs a licence for each computer the engine runs on (docs/LICENSING.md) and talks HTTPS.
 
             The AI models are separate: download `fr-models.zip` (and `fr-models-ultra.zip` for the Ultra profile)
             from the [AI models release](https://github.com/Bega2005/face_recognition/releases/tag/models-v1) into the same folder as the setup before running it.
@@ -413,7 +458,7 @@ jobs:
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep 2
-            try { if ((Invoke-RestMethod http://127.0.0.1:8750/api/health).ok) { $ok = $true; break } } catch {}
+            try { if ((Invoke-RestMethod https://127.0.0.1:8750/api/health).ok) { $ok = $true; break } } catch {}
           }
           $libs = (Get-ChildItem "$app\engine\nvidia\*.dll").Count
           Write-Host "installed: engine answers=$ok, NVIDIA libraries=$libs, TensorRT=$(Test-Path "$app\engine\nvidia\nvinfer_10.dll")"

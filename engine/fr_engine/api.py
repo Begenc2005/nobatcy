@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select
@@ -171,6 +171,59 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         return res
 
     # ---------------------------------------------------- bootstrap & auth
+    # ------------------------------------------------------------- licence
+    OPEN = ("/api/health", "/api/bootstrap", "/api/license", "/api/tls")
+    WHEN_EXPIRED = ("/api/login", "/api/logout", "/api/me")
+
+    @app.middleware("http")
+    async def licence_gate(request: Request, call_next):
+        """Without a valid licence the engine answers only what is needed to install one.
+
+        After a licence has run out, what is stored can still be looked at (reading only), so
+        the customer is not locked out of their own records; nothing new is recognised or added.
+        """
+        path = request.url.path
+        if path.startswith("/api/") and not core.licensed and not path.startswith(OPEN):
+            reading = core.license.state == "expired" and (request.method == "GET" or path.startswith(WHEN_EXPIRED))
+            if not reading and request.method != "OPTIONS":
+                return JSONResponse({"detail": "license_required", "license": core.license.state}, status_code=402,
+                                    headers={"Access-Control-Allow-Origin": "*"})
+        return await call_next(request)
+
+    @app.get("/api/license")
+    def license_get():
+        return core.license.status()
+
+    @app.post("/api/license")
+    def license_post(body: dict):
+        """Install a licence. Open to everyone on purpose: only a text signed by the vendor for this computer is accepted."""
+        from .license import LicenseError
+
+        try:
+            core.license.install(str(body.get("token", ""))[:4000], core.licence_site())
+        except LicenseError as exc:
+            raise HTTPException(422, f"license_{exc.code}") from exc
+        core.license_changed()
+        return core.license.status()
+
+    def users_exist() -> bool:
+        with core.Session() as db:
+            return bool(db.scalar(select(func.count()).select_from(User)))
+
+    @app.get("/api/tls")
+    def tls_info():
+        """The fingerprint a station compares before it trusts this engine's certificate."""
+        if core.tls is None:
+            return {"enabled": False}
+        return {"enabled": True, "fingerprint": core.tls.fingerprint(), "thumbprint": core.tls.thumbprint()}
+
+    @app.get("/api/tls/ca.cer")
+    def tls_ca():
+        if core.tls is None:
+            raise HTTPException(404, "not_found")
+        return Response(core.tls.ca_cert.read_bytes(), media_type="application/pkix-cert",
+                        headers={"Content-Disposition": 'attachment; filename="face-recognition-engine.cer"'})
+
     @app.get("/api/health")
     def health():
         return {"ok": True, "version": __version__}
@@ -178,7 +231,9 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     @app.get("/api/bootstrap")
     def bootstrap(db=Depends(db_dep)):
         n = db.scalar(select(func.count()).select_from(User)) or 0
-        return {"needs_setup": n == 0, "version": __version__, "site_mode": core.settings.site_mode}
+        lic = core.license.status()
+        return {"needs_setup": n == 0, "version": __version__, "site_mode": core.settings.site_mode,
+                "license": lic["state"], "license_mode": lic["mode"]}
 
     @app.get("/api/status")
     def status(user: User = Depends(viewer)):
@@ -192,6 +247,8 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
             raise HTTPException(409, "already_set_up")
         if body.site_mode not in ("hotel", "market"):
             raise HTTPException(422, "bad_site_mode")
+        if core.license.status()["mode"] not in ("any", body.site_mode):
+            raise HTTPException(422, "license_wrong_mode")
         u = User(username=body.username.strip().lower(), display_name=body.display_name or body.username,
                  pw_hash=hash_password(body.password), role="superadmin")
         db.add(u)
@@ -200,6 +257,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         db.commit()
         s = core.settings.model_copy(update={"site_mode": body.site_mode})
         core.save_settings(s)
+        core.license_changed()
         return {"token": token, "user": user_out(u)}
 
     @app.post("/api/login")
@@ -454,6 +512,9 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
 
     @app.post("/api/cameras")
     def camera_create(body: CameraIn, user: User = Depends(admin), db=Depends(db_dep)):
+        limit = core.license.status()["cameras"]
+        if limit and body.enabled and db.scalar(select(func.count()).select_from(Camera).where(Camera.enabled)) >= limit:
+            raise HTTPException(409, "camera_limit")
         c = Camera(**body.model_dump())
         db.add(c)
         audit(db, user, "camera.create", body.name)
@@ -668,6 +729,9 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         worker, last, sent, checked = None, -1, 0.0, time.time()
         try:
             while True:
+                if not core.licensed:
+                    await ws.close(4402)
+                    break
                 now = time.time()
                 if now - checked > 30:
                     checked = now
@@ -726,8 +790,10 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
                 if time.time() - tick > 2.0:
                     tick = time.time()
                     stats = await asyncio.to_thread(core.stats)
+                    lic = core.license.status()
                     await ws.send_json({"type": "stats", "stats": stats, "reembed": core.reembed_state,
-                                        "state": core.state, "error": core.model_error})
+                                        "state": core.state, "error": core.model_error,
+                                        "license": {k: lic[k] for k in ("state", "days_left", "warn", "expires")}})
                 await asyncio.sleep(0.25)
         except Exception:  # noqa: BLE001
             pass

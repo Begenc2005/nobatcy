@@ -157,6 +157,8 @@ class CameraWorker:
 
     def _step(self, frame: np.ndarray) -> None:
         core = self.core
+        if not core.licensed:  # the licence ended while this camera was running
+            return
         cfg = core.settings
         h, w = frame.shape[:2]
         now = time.time()

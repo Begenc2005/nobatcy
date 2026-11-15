@@ -10,6 +10,11 @@ export interface Person {
 }
 export interface Camera { id: number; name: string; url: string; enabled: boolean; enrollment: boolean; zone_id: number | null; status: string; fps: number; in_view: number }
 export interface Zone { id: number; name: string; restricted: boolean; dwell_limit_s: number; kind: string }
+export interface LicenseInfo {
+  state: "valid" | "none" | "expired" | "wrong_machine" | "clock" | "invalid" | "wrong_mode";
+  machine_code: string; id: string; customer: string; issued: string; expires: string | null; days_left: number | null;
+  mode: string; cameras: number; warn: boolean;
+}
 /** What a passport reader, a watched folder or a picture of a passport delivered. */
 export interface PassportRead {
   id?: number; source?: string; ok: boolean; valid: boolean; sharp?: boolean; expired?: boolean; error?: string; face?: boolean; has_image?: boolean;
@@ -59,10 +64,20 @@ const store = {
 };
 
 export function defaultServer(): string {
-  return isTauri || location.protocol === "file:" ? "http://127.0.0.1:8750" : location.origin;
+  return isTauri || location.protocol === "file:" ? "https://127.0.0.1:8750" : location.origin;
+}
+// The engine speaks HTTPS. An address remembered from an older version is upgraded once.
+if (!store.get("fr.tls")) {
+  const old = store.get("fr.server");
+  if (old) store.set("fr.server", old.replace(/^http:\/\//i, "https://"));
+  store.set("fr.tls", "1");
 }
 export const getServer = () => (store.get("fr.server") || defaultServer()).replace(/\/+$/, "");
-export const setServer = (url: string) => store.set("fr.server", url.trim().replace(/\/+$/, "") || null);
+/** An address typed without a scheme means HTTPS. */
+export const setServer = (url: string) => {
+  const u = url.trim().replace(/\/+$/, "");
+  store.set("fr.server", u ? (/^https?:\/\//i.test(u) ? u : `https://${u}`) : null);
+};
 export const getToken = () => store.get("fr.token") || "";
 export const setToken = (t: string | null) => store.set("fr.token", t);
 export const pref = store;

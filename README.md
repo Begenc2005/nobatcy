@@ -67,7 +67,7 @@ There are two setups. Both offer **Single PC**, **Server** and **Station**.
    the Ultra profile). Each archive holds `person/`, `face/`, `rec/`, `spoof/`.
 3. Run the setup and choose the install type.
 4. Open *Face Recognition*. On first start, create the main admin account. On a station, enter the server address
-   (for example `http://192.168.1.10:8750`).
+   (for example `https://192.168.1.10:8750`).
 
 With the NVIDIA setup the first start optimises every model for the installed card (TensorRT engine build). This takes
 10 to 30 minutes, happens once, and the console shows a notice meanwhile. Settings → Engine shows which hardware path
@@ -93,7 +93,7 @@ mkdir -p deploy/models && unzip fr-models.zip -d deploy/models   # from the "AI 
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-Use `deploy/Dockerfile.nvidia` for CUDA + TensorRT. Stations then connect to `http://<server>:8750`.
+Use `deploy/Dockerfile.nvidia` for CUDA + TensorRT. Stations then connect to `https://<server>:8750` (see HTTPS above).
 
 ## What the build checks
 
@@ -107,6 +107,25 @@ Every release build runs, on GitHub's machines:
 
 GitHub's machines have no graphics card, so inference on a physical GPU is not part of the build. Run `selftest` on
 the target PC to confirm it.
+
+## Licence
+
+The engine needs a licence for the computer it runs on; the first screen shows that computer's machine code.
+How licences are made and what is checked: [docs/LICENSING.md](docs/LICENSING.md).
+
+## HTTPS
+
+All traffic between console and engine is encrypted. The engine makes its own certificate on first start; plain
+HTTP is not served.
+
+- **Single PC and the server itself**: the installer makes Windows trust the engine's certificate. Nothing to do.
+- **Stations**: the station setup asks for the server's address and trusts its certificate. Later, or for another
+  server: Start menu > *Trust a server certificate*. It shows the certificate's fingerprint; compare it with
+  Settings > General on the server.
+- The certificate names every address of the server and renews itself when an address changes. In a container,
+  tell it the host's address with `FR_TLS_NAMES` (see `deploy/docker-compose.yml`).
+- In a browser (`https://server:8750`) accept the certificate once, or import `https://server:8750/api/tls/ca.cer`.
+- `serve --no-tls` (or `FR_TLS=0`) switches to plain HTTP for use behind a reverse proxy that adds HTTPS itself.
 
 ## Hotel or market
 

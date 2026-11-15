@@ -4,7 +4,7 @@
 ;   Station   : console only, connects to a server
 #define AppVersion GetEnv("FR_VERSION")
 #if AppVersion == ""
-  #define AppVersion "0.3.1"
+  #define AppVersion "0.4.0"
 #endif
 ; Build inputs (set by CI). FR_NVIDIA_DIR switches to the NVIDIA build: CUDA, cuDNN and TensorRT are added.
 #define EngineDir GetEnv("FR_ENGINE_DIR")
@@ -61,6 +61,12 @@ Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 en.TypeSingle=Single PC (engine and console on this computer)
 en.TypeServer=Server (engine and console; stations connect over the network)
 en.TypeStation=Station (console only; connects to a server)
+en.ServerTitle=Server
+en.ServerSub=Which server does this station connect to?
+en.ServerText=Enter the address of the computer the engine runs on. This station will then trust that server's certificate, so the connection is encrypted (HTTPS). You can leave this empty and do it later from the Start menu.
+en.ServerLabel=Server address (for example 192.168.1.10):
+en.Certificate=Preparing the encrypted connection...
+en.TrustShortcut=Trust a server certificate
 en.CompConsole=Console (the user interface)
 en.CompEngine=Engine (cameras, recognition, database)
 en.CompLan=Accept stations from the network (opens port 8750)
@@ -72,6 +78,12 @@ en.Runtime=Installing the Microsoft C++ runtime...
 ru.TypeSingle=Один ПК (движок и консоль на этом компьютере)
 ru.TypeServer=Сервер (движок и консоль; станции подключаются по сети)
 ru.TypeStation=Станция (только консоль; подключается к серверу)
+ru.ServerTitle=Сервер
+ru.ServerSub=К какому серверу подключается эта станция?
+ru.ServerText=Введите адрес компьютера, на котором работает движок. Станция будет доверять сертификату этого сервера, и соединение будет зашифровано (HTTPS). Поле можно оставить пустым и сделать это позже из меню «Пуск».
+ru.ServerLabel=Адрес сервера (например 192.168.1.10):
+ru.Certificate=Подготовка зашифрованного соединения...
+ru.TrustShortcut=Доверять сертификату сервера
 ru.CompConsole=Консоль (интерфейс)
 ru.CompEngine=Движок (камеры, распознавание, база данных)
 ru.CompLan=Принимать станции из сети (открывает порт 8750)
@@ -83,6 +95,12 @@ ru.Runtime=Установка среды выполнения Microsoft C++...
 tr.TypeSingle=Tek PC (motor ve konsol bu bilgisayarda)
 tr.TypeServer=Sunucu (motor ve konsol; istasyonlar ağdan bağlanır)
 tr.TypeStation=İstasyon (yalnızca konsol; sunucuya bağlanır)
+tr.ServerTitle=Sunucu
+tr.ServerSub=Bu istasyon hangi sunucuya bağlanacak?
+tr.ServerText=Motorun çalıştığı bilgisayarın adresini girin. Bu istasyon o sunucunun sertifikasına güvenecek ve bağlantı şifreli (HTTPS) olacak. Boş bırakıp daha sonra Başlat menüsünden de yapabilirsiniz.
+tr.ServerLabel=Sunucu adresi (örneğin 192.168.1.10):
+tr.Certificate=Şifreli bağlantı hazırlanıyor...
+tr.TrustShortcut=Sunucu sertifikasına güven
 tr.CompConsole=Konsol (arayüz)
 tr.CompEngine=Motor (kameralar, tanıma, veritabanı)
 tr.CompLan=Ağdaki istasyonları kabul et (8750 portunu açar)
@@ -118,10 +136,13 @@ Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterin
 Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: engine
 #endif
 Source: "service.ps1"; DestDir: "{app}"; Components: engine; Flags: ignoreversion
+Source: "trust-server.ps1"; DestDir: "{app}"; Components: console; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Face Recognition"; Filename: "{app}\console\face-recognition-console.exe"
 Name: "{autodesktop}\Face Recognition"; Filename: "{app}\console\face-recognition-console.exe"
+; A station trusts its server's certificate once (HTTPS).
+Name: "{group}\{cm:TrustShortcut}"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-server.ps1"""; Comment: "{cm:TrustShortcut}"
 
 [InstallDelete]
 ; Files from an older version must not linger next to the new ones.
@@ -140,14 +161,53 @@ Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"
 ; Names: fr-models.zip, and for the Ultra profile fr-models-ultra.zip (release "AI models").
 Filename: "{app}\engine\fr-engine.exe"; Parameters: "import-models ""{src}\fr-models.zip"""; StatusMsg: "{cm:Models}"; Flags: runhidden waituntilterminated; Components: engine; Check: FileExists(ExpandConstant('{src}\fr-models.zip'))
 Filename: "{app}\engine\fr-engine.exe"; Parameters: "import-models ""{src}\fr-models-ultra.zip"""; StatusMsg: "{cm:Models}"; Flags: runhidden waituntilterminated; Components: engine; Check: FileExists(ExpandConstant('{src}\fr-models-ultra.zip'))
+; HTTPS: the engine makes its certificate now and this computer is told to trust it, so the console
+; connects without warnings. The data folder must stay writable for the engine (it renews the certificate).
+Filename: "{app}\engine\fr-engine.exe"; Parameters: "tls-init --trust"; StatusMsg: "{cm:Certificate}"; Flags: runhidden waituntilterminated; Components: engine
+Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\FaceRecognition"" /grant *S-1-5-32-545:(OI)(CI)M /T /C /Q"; Flags: runhidden waituntilterminated; Components: engine
+; A station: trust the server whose address was entered in the wizard.
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-server.ps1"" -Server ""{code:ServerAddress}"" -Quiet"; StatusMsg: "{cm:Certificate}"; Flags: runhidden waituntilterminated; Check: HasServerAddress
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action install -Mode server -Exe ""{app}\engine\fr-engine.exe"""; StatusMsg: "{cm:Service}"; Flags: runhidden waituntilterminated; Components: engine\lan
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action install -Mode single -Exe ""{app}\engine\fr-engine.exe"""; StatusMsg: "{cm:Service}"; Flags: runhidden waituntilterminated; Components: engine and not engine\lan
 Filename: "{app}\console\face-recognition-console.exe"; Description: "{cm:LaunchProgram,Face Recognition}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{app}\engine\fr-engine.exe"; Parameters: "tls-untrust"; Flags: runhidden waituntilterminated; RunOnceId: "UntrustEngine"; Components: engine
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveEngine"; Components: engine
 
 [Code]
+var
+  ServerPage: TInputQueryWizardPage;
+
+procedure InitializeWizard;
+begin
+  { A station is asked for its server, so that it can trust the server's certificate (HTTPS). }
+  ServerPage := CreateInputQueryPage(wpSelectComponents, ExpandConstant('{cm:ServerTitle}'),
+    ExpandConstant('{cm:ServerSub}'), ExpandConstant('{cm:ServerText}'));
+  ServerPage.Add(ExpandConstant('{cm:ServerLabel}'), False);
+  ServerPage.Values[0] := ExpandConstant('{param:SERVER|}');
+end;
+
+function IsStation: Boolean;
+begin
+  Result := not WizardIsComponentSelected('engine');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = ServerPage.ID) and not IsStation;
+end;
+
+function ServerAddress(Param: String): String;
+begin
+  Result := Trim(ServerPage.Values[0]);
+end;
+
+function HasServerAddress: Boolean;
+begin
+  Result := IsStation and (Trim(ServerPage.Values[0]) <> '');
+end;
+
 function WebView2Installed: Boolean;
 var
   v: String;

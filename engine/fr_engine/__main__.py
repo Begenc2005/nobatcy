@@ -115,6 +115,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host", default=os.environ.get("FR_HOST", "127.0.0.1"))
     s.add_argument("--port", type=int, default=int(os.environ.get("FR_PORT", "8750")))
     s.add_argument("--ui", help="folder with the built console to serve at /")
+    s.add_argument("--no-tls", action="store_true", help="plain HTTP (only behind a proxy that adds HTTPS itself)")
+    lc = sub.add_parser("license", help="show this computer's machine code and the licence state")
+    lc.add_argument("--install", metavar="FILE_OR_TEXT", help="install a licence file or licence text")
+    ti = sub.add_parser("tls-init", help="make the HTTPS certificate if there is none yet")
+    ti.add_argument("--trust", action="store_true", help="also add it to this computer's trusted roots (administrator)")
+    sub.add_parser("tls-untrust", help="remove the engine's certificate from this computer's trusted roots")
     sub.add_parser("hardware", help="print detected hardware and the automatic profile")
     m = sub.add_parser("import-models", help="unpack a models .zip")
     m.add_argument("zip")
@@ -153,6 +159,37 @@ def main(argv: list[str] | None = None) -> int:
         hw = hardware.detect()
         print(json.dumps({"hardware": hw.to_dict(), "auto_profile": hardware.auto_profile(hw),
                           "models_dir": str(paths.models_dir)}, indent=2))
+        return 0
+    if args.cmd == "license":
+        from .license import LicenseError, LicenseManager
+        from .store import Vault, open_db
+
+        paths.ensure()
+        open_db(paths.db_url)
+        lic = LicenseManager(paths.data_dir, Vault(paths.data_dir))
+        if args.install:
+            text = Path(args.install).read_text() if os.path.exists(args.install) else args.install
+            try:
+                lic.install(text)
+            except LicenseError as exc:
+                print(json.dumps({"ok": False, "error": exc.code, "machine_code": lic.code}, indent=2))
+                return 1
+        print(json.dumps(lic.status(), indent=2))
+        return 0 if lic.valid else 1
+    if args.cmd in ("tls-init", "tls-untrust"):
+        from .store import Vault
+        from .tls import Tls
+
+        paths.ensure()
+        tls = Tls(paths.data_dir, Vault(paths.data_dir))
+        if args.cmd == "tls-untrust":
+            print(json.dumps({"removed": tls.ca_cert.exists() and tls.untrust()}))
+            return 0
+        tls.ensure()
+        out = {"certificate": str(tls.ca_cert), "fingerprint": tls.fingerprint(), "thumbprint": tls.thumbprint()}
+        if args.trust:
+            out["trusted"] = tls.trust()
+        print(json.dumps(out, indent=2))
         return 0
     if args.cmd == "read-passport":
         import cv2
@@ -197,18 +234,41 @@ def main(argv: list[str] | None = None) -> int:
         print("Password updated.")
         return 0
 
+    import threading
+
     import uvicorn
 
     from .api import create_app
     from .core import Core
+    from .tls import Tls
 
     core = Core(paths)
     ui = Path(args.ui) if args.ui else None
     if ui is None:
         bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "ui"
         ui = bundled if bundled.is_dir() else None
+    secure = {}
+    if not args.no_tls and os.environ.get("FR_TLS", "1") != "0":
+        core.tls = Tls(paths.data_dir, core.vault)
+        core.tls.ensure()
+        secure = {"ssl_certfile": str(core.tls.cert), "ssl_keyfile": str(core.tls.key),
+                  "ssl_keyfile_password": core.tls.password()}
+    config = uvicorn.Config(create_app(core, ui), host=args.host, port=args.port, log_level="info", use_colors=False, **secure)
+    config.load()
+
+    def keep_certificate_current() -> None:
+        """A new address or an ageing certificate: make a new one and serve it, without a restart."""
+        while not core._stop.wait(1800.0):
+            try:
+                if core.tls.ensure():
+                    config.ssl.load_cert_chain(str(core.tls.cert), str(core.tls.key), core.tls.password())
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).exception("certificate renewal failed")
+
+    if core.tls is not None:
+        threading.Thread(target=keep_certificate_current, daemon=True, name="tls").start()
     try:
-        uvicorn.run(create_app(core, ui), host=args.host, port=args.port, log_level="info", use_colors=False)
+        uvicorn.Server(config).run()
     finally:
         core.shutdown()
     return 0

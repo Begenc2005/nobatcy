@@ -27,6 +27,7 @@ export default function App() {
   const [menu, setMenu] = useState<"" | "lang" | "user">("");
   const [engineState, setEngineState] = useState<{ state: string; reembed: { running: boolean; done: number; total: number } } | null>(null);
   const [passport, setPassport] = useState<PassportRead | null>(null);
+  const [lic, setLic] = useState<{ state: string; days_left: number | null; warn: boolean } | null>(null);
   const settingsRef = useRef<Settings | null>(null);
   settingsRef.current = settings;
 
@@ -54,7 +55,15 @@ export default function App() {
     api<Ev[]>("/api/events?limit=30").then(setLastEvents).catch(() => undefined);
     return socket("/api/ws/events", (m) => {
       const msg = JSON.parse(m.data as string);
-      if (msg.type === "stats") { setStats(msg.stats); setEngineState({ state: msg.state, reembed: msg.reembed }); }
+      if (msg.type === "stats") {
+        setStats(msg.stats);
+        setEngineState({ state: msg.state, reembed: msg.reembed });
+        if (msg.license) {
+          setLic(msg.license);
+          // The licence was removed or no longer fits this computer: back to the licence screen.
+          if (!["valid", "expired"].includes(msg.license.state)) window.dispatchEvent(new Event("fr-signed-out"));
+        }
+      }
       if (msg.type === "passport") { setPassport(msg.read); beep(); }
       if (msg.type === "event") {
         const ev: Ev = msg.event;
@@ -170,6 +179,19 @@ export default function App() {
           </div>
         )}
 
+        {lic && (lic.state === "expired" || lic.warn) && (
+          <div className="glass panel row wrap" role="alert" style={{ padding: "14px 20px", gap: 14 }}>
+            <Icon name="alert" />
+            <b className="small grow" style={{ color: lic.state === "expired" ? "var(--danger)" : undefined }}>
+              {lic.state === "expired" ? t("lic.banner_expired") : t("lic.banner_warn", { n: lic.days_left ?? 0 })}
+            </b>
+            {user.role === "superadmin" && (
+              <button className="btn" onClick={() => { try { sessionStorage.setItem("fr.tab", "license"); } catch { /* opens on the first tab */ } ctx.go("settings", { tab: "license", at: Date.now() }); }}>
+                {t("lic.renew")}
+              </button>
+            )}
+          </div>
+        )}
         {passport && (
           <div className="glass panel pop row wrap" role="status" style={{ padding: "14px 20px", gap: 14 }}>
             <Icon name="passport" />

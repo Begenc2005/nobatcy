@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, getServer, setServer, setToken, type User } from "../api";
 import { LANG_NAMES, LANGS, type Lang } from "../i18n";
 import { Field, Icon, Seg, Select } from "../ui";
+import LicenseBox from "./License";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
 export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang: (l: Lang) => void; t: T; onUser: (u: User) => void }) {
-  const [state, setState] = useState<"checking" | "offline" | "setup" | "login">("checking");
+  const [state, setState] = useState<"checking" | "offline" | "license" | "setup" | "login">("checking");
+  const [modes, setModes] = useState(["hotel", "market"]);
   const [server, setServerInput] = useState(getServer());
   const [form, setForm] = useState({ username: "", password: "", password2: "", display_name: "", site_mode: "hotel" });
   const [error, setError] = useState("");
@@ -14,8 +16,18 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
 
   const check = useCallback(() => {
     setState("checking");
-    api<{ needs_setup: boolean }>("/api/bootstrap")
-      .then((b) => setState(b.needs_setup ? "setup" : "login"))
+    api<{ needs_setup: boolean; license?: string; license_mode?: string }>("/api/bootstrap")
+      .then((b) => {
+        // No valid licence: nothing else is offered. After a licence has run out, signing in still
+        // works so the stored records can be looked at.
+        const lic = b.license ?? "valid";
+        if (lic !== "valid" && (lic !== "expired" || b.needs_setup)) return setState("license");
+        if (b.license_mode === "hotel" || b.license_mode === "market") {  // the licence decides the site type
+          setModes([b.license_mode]);
+          setForm((f) => ({ ...f, site_mode: b.license_mode as string }));
+        }
+        setState(b.needs_setup ? "setup" : "login");
+      })
       .catch(() => setState("offline"));
   }, []);
   useEffect(check, [check]);
@@ -65,6 +77,17 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
               <input className="input mono" value={server} onChange={(e) => setServerInput(e.target.value)} />
             </Field>
             <button type="button" className="btn primary" onClick={() => { setServer(server); check(); }}>{t("connect")}</button>
+            <p className="tiny mute">{t("auth.tls_hint")}</p>
+          </>
+        )}
+        {state === "license" && (
+          <>
+            <div className="col" style={{ gap: 6 }}>
+              <h1 style={{ fontSize: 26 }}>{t("lic.title")}</h1>
+              <p className="small mute">{t("lic.need")}</p>
+            </div>
+            <LicenseBox t={t} onValid={check} />
+            <button type="button" className="btn ghost small" onClick={() => setState("offline")}>{t("auth.server")}: {getServer()}</button>
           </>
         )}
 
@@ -79,7 +102,7 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
                 <div className="col" style={{ gap: 8 }}>
                   <span className="small mute" style={{ fontWeight: 500 }}>{t("auth.site_mode")}</span>
                   <Seg value={form.site_mode} onChange={(v) => setForm({ ...form, site_mode: v })}
-                    options={[{ value: "hotel", label: t("mode.hotel") }, { value: "market", label: t("mode.market") }]} />
+                    options={modes.map((m) => ({ value: m, label: t(`mode.${m}`) }))} />
                   <span className="tiny mute">{t(`modedesc.${form.site_mode}`)}</span>
                   <span className="tiny" style={{ fontWeight: 600 }}>{t("auth.site_mode_once")}</span>
                 </div>

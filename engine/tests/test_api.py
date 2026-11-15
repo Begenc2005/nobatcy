@@ -1,4 +1,6 @@
 """API tests: the three ranks, accounts, people and settings. No model files needed."""
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -35,7 +37,8 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.3.1", "site_mode": "market"}
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.4.0", "site_mode": "market",
+                                                   "license": "valid", "license_mode": "any"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
     assert client.get("/api/me").status_code == 401
@@ -193,3 +196,58 @@ def _rotated(jpeg: bytes) -> bytes:
 
     img = cv2.rotate(cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR), cv2.ROTATE_180)
     return cv2.imencode(".jpg", img)[1].tobytes()
+
+
+@pytest.mark.real_license
+def test_without_a_licence_only_the_licence_can_be_installed(client, tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from fr_engine import license as lic
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import license_tool
+
+    c, core = client, client.core
+    assert c.get("/api/bootstrap").json()["license"] == "none"
+    code = c.get("/api/license").json()["machine_code"]
+    assert len(code.replace("-", "")) == 28
+    # Nothing works: no setup, no sign-in, no data.
+    for method, path in (("post", "/api/setup"), ("post", "/api/login"), ("get", "/api/persons"), ("get", "/api/cameras")):
+        r = getattr(c, method)(path, json={}) if method == "post" else getattr(c, method)(path)
+        assert r.status_code == 402 and r.json()["detail"] == "license_required", path
+    assert c.post("/api/license", json={"token": "FRL1.e30.AAAA"}).json()["detail"] == "license_invalid"
+    key = Ed25519PrivateKey.generate()
+    pem = tmp_path / "license_private.pem"
+    pem.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    monkeypatch.setattr(lic, "PUBLIC_KEYS", (license_tool.public_hex(key),))
+    text, _ = license_tool.issue(str(pem), code, "Market Example", "6m", mode="market", cameras=1)
+    assert c.post("/api/license", json={"token": text}).json()["state"] == "valid"
+    # A market licence does not set up a hotel.
+    assert c.post("/api/setup", json={"username": "owner", "password": "correct-horse", "site_mode": "hotel"}).json()["detail"] == "license_wrong_mode"
+    tok = c.post("/api/setup", json={"username": "owner", "password": "correct-horse", "site_mode": "market"}).json()["token"]
+    h = auth(tok)
+    assert core.state != "unlicensed"
+    # The licence allows one camera.
+    cam = {"name": "A", "url": "rtsp://127.0.0.1:1/x", "zone_id": None, "enabled": True}
+    assert c.post("/api/cameras", json=cam, headers=h).status_code == 200
+    assert c.post("/api/cameras", json={**cam, "name": "B"}, headers=h).json()["detail"] == "camera_limit"
+    assert len(core.workers) == 1
+    # The licence runs out while the engine is running: cameras stop, records stay readable, nothing can be added.
+    ended, _ = license_tool.issue(str(pem), code, "Market Example", expires=__import__("datetime").date.today().isoformat(), mode="market")
+    c.post("/api/license", json={"token": ended})
+    real, wall = time.monotonic, time.time
+    monkeypatch.setattr(time, "monotonic", lambda: real() + 2 * 86400)
+    monkeypatch.setattr(time, "time", lambda: wall() + 2 * 86400)
+    core.license_changed()
+    assert core.state == "unlicensed" and core.license.state == "expired" and len(core.workers) == 0
+    h = auth(c.post("/api/login", json={"username": "owner", "password": "correct-horse"}).json()["token"])  # two days on
+    assert c.get("/api/persons", headers=h).status_code == 200
+    assert c.post("/api/persons", json={"full_name": "X", "category": "guest"}, headers=h).status_code == 402
+    renewed, _ = license_tool.issue(str(pem), code, "Market Example", "1y", mode="market")  # "today" is two days on
+    got = c.post("/api/license", json={"token": renewed}).json()
+    assert got.get("state") == "valid", got
+    assert core.state != "unlicensed" and len(core.workers) == 1

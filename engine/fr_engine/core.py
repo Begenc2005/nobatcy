@@ -16,9 +16,10 @@ from . import hardware, rules, vision
 from .config import Paths, Settings
 from .gallery import Gallery
 from .journey import Visits
+from .license import LicenseManager
 from .models import Embedder, FaceDetector, Liveness, PersonDetector
 from .readers import PassportHub
-from .store import (Camera, Embedding, Event, FaceSample, Person, Setting, Vault, Zone, open_db, utcnow)
+from .store import (Camera, Embedding, Event, FaceSample, Person, Setting, User, Vault, Zone, open_db, utcnow)
 
 if TYPE_CHECKING:
     from .pipeline import CameraWorker
@@ -39,6 +40,10 @@ class Core:
         self.Session = open_db(paths.db_url)
         self.vault = Vault(paths.data_dir)
         self.settings = self._load_settings()
+        self.license = LicenseManager(paths.data_dir, self.vault, lambda: self._setting("clock"),
+                                      lambda v: self._setting("clock", v))
+        self.license.check(self.licence_site())
+        self.tls = None  # set by the serve command when the engine speaks HTTPS
         self.hw = hardware.detect()
         self.gallery = Gallery()
         self.person: PersonDetector | None = None
@@ -79,9 +84,51 @@ class Core:
             self.sync_cameras()
             threading.Thread(target=self.load_models, args=(True,), daemon=True, name="load-models").start()
             threading.Thread(target=self._housekeeping, daemon=True, name="housekeeping").start()
+            threading.Thread(target=self._license_watch, daemon=True, name="licence").start()
             self.passports.restart()
 
     # ------------------------------------------------------------ settings
+    def _setting(self, key: str, value=None):
+        """Read or write one small value kept next to the settings."""
+        with self.Session() as db:
+            if value is None:
+                row = db.get(Setting, key)
+                return row.value if row else None
+            db.merge(Setting(key=key, value=value))
+            db.commit()
+            return value
+
+    @property
+    def licensed(self) -> bool:
+        return self.license.valid
+
+    def licence_site(self) -> str | None:
+        """The site type a licence must fit - none before the first-run setup has chosen one."""
+        if not getattr(self, "_set_up", False):
+            with self.Session() as db:
+                self._set_up = bool(db.scalar(select(func.count()).select_from(User)))
+        return self.settings.site_mode if self._set_up else None
+    def _license_watch(self) -> None:
+        """The licence is judged again every few seconds for as long as the engine runs.
+
+        An engine that is never restarted therefore stops on the day its licence ends, and the
+        time it is measured against cannot be turned back (see ``license.Clock``).
+        """
+        was = self.license.valid
+        while not self._stop.wait(15.0):
+            try:
+                now = self.license.check(self.licence_site()) == "valid"
+                if now != was:
+                    was = now
+                    log.warning("licence is now %s", self.license.state)
+                    self.sync_cameras()
+            except Exception:  # noqa: BLE001
+                log.exception("licence watch failed")
+
+    def license_changed(self) -> None:
+        self.license.check(self.licence_site())
+        self.sync_cameras()
+
     def _load_settings(self) -> Settings:
         with self.Session() as db:
             row = db.get(Setting, "settings")
@@ -129,6 +176,8 @@ class Core:
 
     @property
     def state(self) -> str:
+        if not self.licensed:
+            return "unlicensed"
         if self.loading or self.reembed_state["running"]:
             return "loading"
         return "ready" if self.ready else "error"
@@ -405,7 +454,13 @@ class Core:
 
         self.refresh_caches()
         with self.Session() as db:
-            cams = {c.id: c for c in db.scalars(select(Camera))}
+            cams = {c.id: c for c in db.scalars(select(Camera).order_by(Camera.id))}
+        # Without a valid licence no camera runs; a licence may also limit how many do.
+        limit = self.license.status()["cameras"]
+        allowed = [cid for cid, c in cams.items() if c.enabled] if self.licensed else []
+        allowed = set(allowed[:limit] if limit else allowed)
+        for c in cams.values():
+            c.enabled = c.id in allowed
         with self._lock:
             for cid in list(self.workers):
                 w, c = self.workers[cid], cams.get(cid)
@@ -422,6 +477,10 @@ class Core:
 
     def shutdown(self) -> None:
         self._stop.set()
+        try:
+            self.license.clock.tick(force=True)
+        except Exception:  # noqa: BLE001
+            log.exception("could not save the clock mark")
         self.passports.stop()
         workers = list(self.workers.values())
         for w in workers:
