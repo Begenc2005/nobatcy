@@ -14,6 +14,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from . import modelcrypt
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +77,24 @@ def _flat(outs: list) -> np.ndarray:
     return np.concatenate([np.asarray(o, np.float64).ravel() for o in outs if np.asarray(o).dtype.kind == "f"])
 
 
+_KEY: bytes | None = None
+
+
+def set_key(key: bytes | None) -> None:
+    """The key the model files are decrypted with; it comes out of the licence."""
+    global _KEY
+    _KEY = key
+
+
+def load_bytes(path: Path) -> bytes:
+    """A model file, decrypted in memory. Nothing is ever written back in the clear."""
+    if not modelcrypt.is_encrypted(path):
+        raise modelcrypt.ModelLocked(f"{path.name} is not an encrypted model file")
+    if _KEY is None:
+        raise modelcrypt.ModelLocked("the models need a valid licence")
+    return modelcrypt.decrypt_file(path, _KEY)
+
+
 def make_session(path: Path, providers: list, fixed: dict[int, int] | None = None, guard: float = 0.0):
     """Create a session on the strongest provider that loads *and* agrees with the CPU result.
 
@@ -89,19 +108,26 @@ def make_session(path: Path, providers: list, fixed: dict[int, int] | None = Non
     fixed = fixed or {}
     report: list[dict] = []
     REPORT[path.name] = report
+    blob = load_bytes(path)
     reference = None
     last: Exception | None = None
     i = 0
     while i < len(providers):
         name = _name(providers[i])
         entry = providers[i]
+        if name == "TensorrtExecutionProvider" and not isinstance(entry, str) and entry[1].get("trt_engine_cache_path"):
+            # A model loaded from memory has no file name TensorRT could name its engine after:
+            # every model gets a cache folder of its own, so engines can never be mixed up.
+            own = Path(entry[1]["trt_engine_cache_path"]) / model_tag(path).replace("@", "_")
+            own.mkdir(parents=True, exist_ok=True)
+            entry = (name, {**entry[1], "trt_engine_cache_path": str(own)})
         so = ort.SessionOptions()
         so.log_severity_level = 3
         if name == "DmlExecutionProvider":  # DirectML needs both of these
             so.enable_mem_pattern = False
             so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         if name == "TensorrtExecutionProvider" and fixed:
-            probe = reference or ort.InferenceSession(str(path), _plain_options(ort), providers=["CPUExecutionProvider"])
+            probe = reference or ort.InferenceSession(blob, _plain_options(ort), providers=["CPUExecutionProvider"])
             reference = probe
             inp = probe.get_inputs()[0]
             if any(not isinstance(d, int) for d in inp.shape):
@@ -114,7 +140,7 @@ def make_session(path: Path, providers: list, fixed: dict[int, int] | None = Non
             said = io.StringIO()
             with native_stderr() as err, contextlib.redirect_stdout(said):
                 lower = [p for p in providers[i + 1:] if _name(p) != name]  # for nodes this provider cannot run
-                sess = ort.InferenceSession(str(path), so, providers=[entry, *lower])
+                sess = ort.InferenceSession(blob, so, providers=[entry, *lower])
             err["text"] = (said.getvalue().strip() + " " + err["text"]).strip()[-700:]
         except Exception as exc:  # noqa: BLE001 - try the next provider
             last = exc
@@ -133,7 +159,7 @@ def make_session(path: Path, providers: list, fixed: dict[int, int] | None = Non
         if guard > 0 and name != "CPUExecutionProvider":
             try:
                 if reference is None:
-                    reference = ort.InferenceSession(str(path), _plain_options(ort), providers=["CPUExecutionProvider"])
+                    reference = ort.InferenceSession(blob, _plain_options(ort), providers=["CPUExecutionProvider"])
                 feed = _probe_input(reference, fixed)
                 want = _flat(reference.run(None, feed))
                 got = _flat(sess.run(None, feed))
@@ -169,6 +195,9 @@ def model_tag(path: Path) -> str:
 
     Embeddings are only ever compared with embeddings carrying the same tag.
     """
+    cid = modelcrypt.content_id(path)
+    if cid:  # an encrypted file names its content in its header
+        return f"{path.stem}@{cid}"
     side = path.with_suffix(path.suffix + ".tag")
     st = path.stat()
     try:

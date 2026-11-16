@@ -63,7 +63,7 @@ There are two setups. Both offer **Single PC**, **Server** and **Station**.
 | `FaceRecognition-Setup-NVIDIA-x.y.z.exe` + its `.bin` parts | PCs with an NVIDIA card | TensorRT FP16, CUDA as fallback |
 
 1. Download the setup into one folder. For the NVIDIA setup download the `.exe` **and every `.bin` part**.
-2. Download `fr-models.zip` from the [**AI models** release](https://github.com/Bega2005/face_recognition/releases/tag/models-v1) into the **same folder** (and `fr-models-ultra.zip` for
+2. Download `fr-models.zip` from the [**AI models** release](https://github.com/Bega2005/face_recognition/releases/tag/models-v2) into the **same folder** (and `fr-models-ultra.zip` for
    the Ultra profile). Each archive holds `person/`, `face/`, `rec/`, `spoof/`.
 3. Run the setup and choose the install type.
 4. Open *Face Recognition*. On first start, create the main admin account. On a station, enter the server address
@@ -110,7 +110,7 @@ the target PC to confirm it.
 
 ## Licence
 
-The engine needs a licence for the computer it runs on; the first screen shows that computer's machine code.
+The engine needs a licence for the computer it runs on; the first screen shows that computer's request code.
 How licences are made and what is checked: [docs/LICENSING.md](docs/LICENSING.md).
 
 ## HTTPS
@@ -179,6 +179,7 @@ the system is installed.
 ## Model files
 
 The recognition models are not part of this repository; they are distributed as separate archives.
+The archives are encrypted and open only inside an engine with a valid licence ([docs/LICENSING.md](docs/LICENSING.md)).
 
 Four small models ship inside the engine (`engine/fr_engine/builtin`, 36 MB) and need no download: the text detector
 and recogniser that find the machine-readable zone (PP-OCR, Apache 2.0), the MRZ line reader (trained for this

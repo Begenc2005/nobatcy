@@ -2,8 +2,9 @@
 
     license_tool                     opens a window
     license_tool keygen              makes a new private key (once; keep it safe and backed up)
-    license_tool issue --machine CODE --customer NAME --term 1y
+    license_tool issue --request CODE --customer NAME --term 1y
     license_tool show LICENCE_FILE
+    license_tool encrypt-models FOLDER_WITH_ONNX OUTPUT_FOLDER
 
 The private key signs licences. Whoever has it can make licences, and a lost key cannot be
 recovered - licences could then only be made after shipping a new engine build.
@@ -57,14 +58,27 @@ def keygen(out: str) -> str:
     return public_hex(key)
 
 
-def issue(key_path: str, machine: str, customer: str, term: str = "1y", expires: str = "", mode: str = "any",
-          cameras: int = 0, today: date | None = None) -> tuple[str, dict]:
+def read_request(key_path: str, request: str) -> dict:
+    """Open a customer's request code: the computer's identity, whether it is a virtual machine, its name."""
+    key = load_key(key_path)
+    try:
+        return lic.open_request(request, key)
+    except lic.LicenseError:
+        raise ValueError("this is not a complete request code (or it was made for another vendor key)") from None
+
+
+def issue(key_path: str, request: str, customer: str, term: str = "1y", expires: str = "", mode: str = "any",
+          cameras: int = 0, today: date | None = None, allow_vm: bool = False) -> tuple[str, dict]:
     """Make a licence text for one computer. Returns the text and what it says."""
     key = load_key(key_path)
     if public_hex(key) not in lic.PUBLIC_KEYS:
         raise ValueError("this key does not belong to the engine build (its public key is not in the engine)")
     if not customer.strip():
         raise ValueError("the customer name is missing")
+    req = read_request(key_path, request)
+    if req["vm"] and not allow_vm:
+        raise ValueError("this computer is a virtual machine - a copy of it would run on the same licence. "
+                         "Allow it explicitly only if you accept that.")
     today = today or date.today()
     if expires:
         end = date.fromisoformat(expires).isoformat()
@@ -73,18 +87,21 @@ def issue(key_path: str, machine: str, customer: str, term: str = "1y", expires:
         end = add_months(today, months).isoformat() if months else None
     if end and end < today.isoformat():
         raise ValueError("the end date lies in the past")
-    payload = {"v": 1, "id": secrets.token_hex(4), "customer": customer.strip()[:120],
-               "machine": lic.parse_machine_code(machine), "issued": today.isoformat(), "expires": end,
-               "mode": mode if mode in ("hotel", "market") else "any", "cameras": max(0, int(cameras))}
+    lic_id = secrets.token_hex(4)
+    payload = {"v": 2, "id": lic_id, "customer": customer.strip()[:120], "fp": req["fp"], "host": req["host"],
+               "issued": today.isoformat(), "expires": end, "mode": mode if mode in ("hotel", "market") else "any",
+               "cameras": max(0, int(cameras)), "vm": bool(req["vm"] and allow_vm),
+               # The key of the model files, locked to this licence and this computer.
+               "mk": lic.wrap_model_key(lic.model_master_key(key), lic_id, req["fp"])}
     text = lic.encode(payload, key)
     register = Path(key_path).with_name("licenses.csv")
     new = not register.exists()
     with register.open("a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new:
-            w.writerow(["id", "issued", "expires", "customer", "mode", "cameras", "machine_code"])
+            w.writerow(["id", "issued", "expires", "customer", "mode", "cameras", "computer", "virtual_machine", "identity"])
         w.writerow([payload["id"], payload["issued"], end or "lifetime", payload["customer"], payload["mode"],
-                    payload["cameras"], lic.machine_code(payload["machine"])])
+                    payload["cameras"], payload["host"], "yes" if payload["vm"] else "no", "-".join(payload["fp"])])
     return text, payload
 
 
@@ -92,7 +109,23 @@ def describe(payload: dict) -> str:
     return (f"Licence {payload['id']} for {payload['customer']}\n"
             f"valid from {payload['issued']} until {payload.get('expires') or 'forever'}"
             f" | site type: {payload.get('mode', 'any')} | cameras: {payload.get('cameras') or 'unlimited'}\n"
-            f"computer: {lic.machine_code(payload['machine'])}")
+            f"computer: {payload.get('host') or '?'}{' (virtual machine)' if payload.get('vm') else ''}"
+            f" | readings: {sum(x != lic.MISSING for x in payload['fp'])} of {len(lic.PARTS)}")
+
+
+def encrypt_models(key_path: str, src: str, dst: str, raw_key: str = "") -> int:
+    """Encrypt every .onnx under ``src`` into ``dst`` (same layout and names) with the model key of this vendor key."""
+    from fr_engine import modelcrypt
+
+    master = bytes.fromhex(raw_key) if raw_key else lic.model_master_key(load_key(key_path))
+    n = 0
+    for f in sorted(Path(src).rglob("*.onnx")):
+        out = Path(dst) / f.relative_to(src)
+        if modelcrypt.is_encrypted(f):
+            continue
+        modelcrypt.encrypt_file(f, out, master)
+        n += 1
+    return n
 
 
 def window(check_only: bool = False) -> None:
@@ -107,6 +140,7 @@ def window(check_only: bool = False) -> None:
     frm.columnconfigure(1, weight=1)
     key = tk.StringVar(value=DEFAULT_KEY if Path(DEFAULT_KEY).exists() else "")
     machine, customer, cams, until = tk.StringVar(), tk.StringVar(), tk.StringVar(value="0"), tk.StringVar()
+    allow_vm = tk.BooleanVar(value=False)
     term, mode = tk.StringVar(value=TERM_NAMES["1y"]), tk.StringVar(value="any")
 
     def row(r: int, label: str, widget) -> None:
@@ -120,12 +154,14 @@ def window(check_only: bool = False) -> None:
         filedialog.askopenfilename(title="Private key file", filetypes=[("Key file", "*.pem"), ("All files", "*.*")]) or key.get())
                ).grid(row=0, column=1, padx=(8, 0))
     row(0, "Private key file", keyrow)
-    row(1, "Machine code (from the customer)", ttk.Entry(frm, textvariable=machine, font=("Consolas", 11)))
+    row(1, "Request code (from the customer)", ttk.Entry(frm, textvariable=machine, font=("Consolas", 10)))
     row(2, "Customer", ttk.Entry(frm, textvariable=customer))
     row(3, "Term", ttk.Combobox(frm, textvariable=term, values=list(TERM_NAMES.values()), state="readonly"))
     row(4, "...or end date (YYYY-MM-DD)", ttk.Entry(frm, textvariable=until))
     row(5, "Site type", ttk.Combobox(frm, textvariable=mode, values=["any", "hotel", "market"], state="readonly"))
     row(6, "Cameras (0 = unlimited)", ttk.Entry(frm, textvariable=cams))
+    ttk.Checkbutton(frm, text="Allow a virtual machine (a copy of it would run on the same licence)", variable=allow_vm
+                    ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
     out = tk.Text(frm, height=9, wrap="char", font=("Consolas", 10))
     out.grid(row=8, column=0, columnspan=2, sticky="nsew", pady=(10, 6))
     frm.rowconfigure(8, weight=1)
@@ -137,7 +173,7 @@ def window(check_only: bool = False) -> None:
         try:
             code = {v: k for k, v in TERM_NAMES.items()}[term.get()]
             text, payload = issue(key.get().strip(), machine.get(), customer.get(), code, until.get().strip(), mode.get(),
-                                  int(cams.get() or 0))
+                                  int(cams.get() or 0), allow_vm=allow_vm.get())
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Licence not made", str(exc) or exc.__class__.__name__)
             return
@@ -177,7 +213,8 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--out", default=DEFAULT_KEY)
     i = sub.add_parser("issue", help="make a licence for one computer")
     i.add_argument("--key", default=DEFAULT_KEY)
-    i.add_argument("--machine", required=True, help="the machine code shown by the customer's program")
+    i.add_argument("--request", "--machine", dest="request", required=True, help="the request code shown by the customer's program")
+    i.add_argument("--allow-vm", action="store_true", help="issue even though the computer is a virtual machine")
     i.add_argument("--customer", required=True)
     i.add_argument("--term", choices=list(TERMS), default="1y")
     i.add_argument("--expires", default="", help="end date YYYY-MM-DD instead of a term")
@@ -186,6 +223,14 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--out", help="write the licence to this file")
     s = sub.add_parser("show", help="show what a licence says")
     s.add_argument("license")
+    r = sub.add_parser("request", help="show what a customer's request code says")
+    r.add_argument("code")
+    r.add_argument("--key", default=DEFAULT_KEY)
+    e = sub.add_parser("encrypt-models", help="encrypt model files for distribution")
+    e.add_argument("src")
+    e.add_argument("dst")
+    e.add_argument("--key", default=DEFAULT_KEY)
+    e.add_argument("--raw-key", default="", help=argparse.SUPPRESS)
     sub.add_parser("selfcheck", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.cmd in (None, "selfcheck"):
@@ -195,15 +240,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "keygen":
             print("Private key written to", args.out)
             print("Public key (goes into engine/fr_engine/license.py, PUBLIC_KEYS):", keygen(args.out))
+            rq = lic.request_private(load_key(args.out)).public_key()
+            print("Request key (REQUEST_KEYS):", rq.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex())
+            print("A new key also means new model files: encrypt-models with this key and ship them with the build.")
         elif args.cmd == "issue":
-            text, payload = issue(args.key, args.machine, args.customer, args.term, args.expires, args.mode, args.cameras)
+            text, payload = issue(args.key, args.request, args.customer, args.term, args.expires, args.mode, args.cameras,
+                                  allow_vm=args.allow_vm)
             if args.out:
                 Path(args.out).write_text(text)
             print(describe(payload))
             print(text)
+        elif args.cmd == "request":
+            print(json.dumps(read_request(args.key, args.code), indent=2, ensure_ascii=False))
+        elif args.cmd == "encrypt-models":
+            print("encrypted", encrypt_models(args.key, args.src, args.dst, args.raw_key), "model files into", args.dst)
         else:
             src = Path(args.license).read_text() if Path(args.license).exists() else args.license
-            print(json.dumps(lic.decode(src), indent=2, ensure_ascii=False))
+            shown = lic.decode(src)
+            shown.pop("mk", None)
+            print(json.dumps(shown, indent=2, ensure_ascii=False))
     except Exception as exc:  # noqa: BLE001
         print("Error:", exc if str(exc) else exc.__class__.__name__, file=sys.stderr)
         return 1

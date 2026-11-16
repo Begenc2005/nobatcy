@@ -39,6 +39,15 @@ export default function LicenseBox({ t, onValid, canInstall = true }: { t: T; on
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
+  const save = () => {
+    if (!info) return;
+    const url = URL.createObjectURL(new Blob([info.machine_code + "\n"], { type: "text/plain" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "face-recognition-request.txt";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
   if (!info) return <p className="mute">{t("loading")}</p>;
   const ok = info.state === "valid";
   return (
@@ -58,10 +67,13 @@ export default function LicenseBox({ t, onValid, canInstall = true }: { t: T; on
       )}
       <div className="col" style={{ gap: 8 }}>
         <span className="small mute" style={{ fontWeight: 500 }}>{t("lic.code")}</span>
-        <div className="row" style={{ gap: 10 }}>
-          <code className="input mono grow" style={{ userSelect: "all", fontSize: 13, whiteSpace: "nowrap", overflowX: "auto" }}>{info.machine_code}</code>
+        <textarea className="input mono" readOnly rows={4} value={info.machine_code} onFocus={(e) => e.currentTarget.select()}
+          style={{ fontSize: 12, minHeight: 92, wordBreak: "break-all", resize: "none" }} />
+        <div className="row" style={{ justifyContent: "flex-end", gap: 10 }}>
+          <button type="button" className="btn" onClick={save}>{t("lic.save_code")}</button>
           <button type="button" className="btn" onClick={copy}>{copied && <Icon name="check" size={18} />}{t(copied ? "lic.copied" : "lic.copy")}</button>
         </div>
+        {info.virtual && <p className="tiny mute">{t("lic.vm_note")}</p>}
       </div>
       {canInstall ? (
         <>

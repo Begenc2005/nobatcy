@@ -126,6 +126,10 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("zip")
     r = sub.add_parser("reset-password", help="set a new password for an account")
     r.add_argument("username")
+    em = sub.add_parser("encrypt-models", help=argparse.SUPPRESS)  # build checks: encrypt test models with a given key
+    em.add_argument("src")
+    em.add_argument("dst")
+    em.add_argument("--model-key", required=True)
     rp = sub.add_parser("read-passport", help="read the MRZ from a picture of a passport or ID card and print the fields")
     rp.add_argument("image")
     pr = sub.add_parser("probe", help=argparse.SUPPRESS)  # internal: one provider, in a process of its own
@@ -136,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--profile", default="auto", choices=["auto", "cpu", "light", "balanced", "ultra"])
     t.add_argument("--runs", type=int, default=5)
     t.add_argument("--out", help="also write the report to this file")
+    t.add_argument("--model-key", help=argparse.SUPPRESS)  # diagnostics with model files encrypted for a given key
     args = ap.parse_args(argv)
 
     if args.cmd == "probe":
@@ -191,6 +196,15 @@ def main(argv: list[str] | None = None) -> int:
             out["trusted"] = tls.trust()
         print(json.dumps(out, indent=2))
         return 0
+    if args.cmd == "encrypt-models":
+        from . import modelcrypt
+
+        n = 0
+        for f in sorted(Path(args.src).rglob("*.onnx")):
+            modelcrypt.encrypt_file(f, Path(args.dst) / f.relative_to(args.src), bytes.fromhex(args.model_key))
+            n += 1
+        print(f"encrypted {n} model files")
+        return 0
     if args.cmd == "read-passport":
         import cv2
         import numpy as np
@@ -205,6 +219,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("valid") else 1
     if args.cmd == "selftest":
+        from . import models as _models
+
+        if args.model_key:
+            _models.set_key(bytes.fromhex(args.model_key))
+        else:  # the key of the installed licence
+            from .license import LicenseManager
+            from .store import Vault
+
+            paths.ensure()
+            _models.set_key(LicenseManager(paths.data_dir, Vault(paths.data_dir)).model_key())
         report = selftest(paths, args.profile, args.runs)
         text = json.dumps(report, indent=2)
         print(text)

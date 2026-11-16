@@ -32,7 +32,10 @@ jobs:
           pip install -e "engine[cpu,dev]"
           pytest engine -q -rs
       - name: Engine self-test (CPU profile)
-        run: FR_DATA_DIR=$RUNNER_TEMP/fr FR_MODELS_DIR=$PWD/ci-models fr-engine selftest --profile cpu
+        run: |
+          # Model files are encrypted; the build checks encrypt the test models with a key of their own.
+          fr-engine encrypt-models ci-models ci-models-enc --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+          FR_DATA_DIR=$RUNNER_TEMP/fr FR_MODELS_DIR=$PWD/ci-models-enc fr-engine selftest --profile cpu --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
       - uses: actions/setup-node@v4
         with: { node-version: 20, cache: npm, cache-dependency-path: console/package-lock.json }
       - name: Console build
@@ -57,7 +60,8 @@ jobs:
       - name: CPU image
         run: |
           docker build -q -f deploy/Dockerfile -t fr-engine:cpu .
-          docker run -d --name fr -p 8750:8750 -v $PWD/ci-models:/models fr-engine:cpu
+          docker run --rm -v $PWD:/w fr-engine:cpu fr-engine encrypt-models /w/ci-models /w/ci-models-enc --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+          docker run -d --name fr -p 8750:8750 -v $PWD/ci-models-enc:/models fr-engine:cpu
           for i in $(seq 1 40); do curl -sfk https://127.0.0.1:8750/api/health && break; sleep 2; done
           curl -sfk https://127.0.0.1:8750/api/health
           test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8750/)" = 200
@@ -65,7 +69,7 @@ jobs:
           if curl -sf -m 5 http://127.0.0.1:8750/api/health; then echo 'plain HTTP answered'; exit 1; fi
           test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8750/api/persons)" = 402
           curl -sk https://127.0.0.1:8750/api/license | python3 -c "import json,sys; d=json.load(sys.stdin); print(d); assert d['state']=='none' and len(d['machine_code'])>30"
-          docker exec fr fr-engine selftest --profile cpu
+          docker exec fr fr-engine selftest --profile cpu --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
           docker cp engine/tests/data/specimen_td3.jpg fr:/tmp/specimen.jpg
           docker exec fr fr-engine read-passport /tmp/specimen.jpg
           docker rm -f fr
@@ -89,10 +93,10 @@ jobs:
           EOF
           # Started as if a card were present: the GPU providers must be tried in a child process, found
           # unusable, and the engine must come up on the CPU instead of crashing.
-          docker run -d --name frn -p 8751:8750 -e FR_ASSUME_GPU=nvidia -v $PWD/ci-models:/models fr-engine:nvidia
+          docker run -d --name frn -p 8751:8750 -e FR_ASSUME_GPU=nvidia -v $PWD/ci-models-enc:/models fr-engine:nvidia
           for i in $(seq 1 60); do curl -sfk https://127.0.0.1:8751/api/health && break; sleep 2; done
           curl -sfk https://127.0.0.1:8751/api/health || { docker logs frn | tail -40; exit 1; }
-          docker exec -e FR_ASSUME_GPU=nvidia frn fr-engine selftest --profile balanced | tee selftest.json
+          docker exec -e FR_ASSUME_GPU=nvidia frn fr-engine selftest --profile balanced --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1 | tee selftest.json
           python3 -c "import json; r = json.load(open('selftest.json')); print([(t['provider'], t['ok'], t['detail'][-160:]) for t in r['provider_tests']]); assert r['ok'] and r['provider_chain'] == ['CPUExecutionProvider']"
           docker rm -f frn
 
@@ -162,10 +166,11 @@ jobs:
         shell: pwsh
         run: |
           $env:FR_DATA_DIR = "$PWD\smoke-data"
-          $env:FR_MODELS_DIR = "$PWD\ci-models"
           $cli = "dist\fr-engine\fr-engine-cli.exe"
+          & $cli encrypt-models ci-models ci-models-enc --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+          $env:FR_MODELS_DIR = "$PWD\ci-models-enc"
           & $cli hardware
-          & $cli selftest --profile cpu --out selftest-cpu.json
+          & $cli selftest --profile cpu --out selftest-cpu.json --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
           if ($LASTEXITCODE -ne 0) { Write-Host "CPU self-test failed"; exit 1 }
           # The packaged engine must read a passport picture with the models it carries inside.
           & $cli read-passport engine\tests\data\specimen_td3.jpg
@@ -174,7 +179,7 @@ jobs:
           # That still exercises the DirectML code path and the comparison against the CPU result.
           $env:FR_ALLOW_SOFTWARE_GPU = "1"
           $env:FR_ASSUME_GPU = "amd"
-          & $cli selftest --profile light --out selftest-dml.json
+          & $cli selftest --profile light --out selftest-dml.json --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
           $dml = Get-Content selftest-dml.json -Raw | ConvertFrom-Json
           $face = $dml.models.'scrfd_10g.onnx'
           Write-Host "DirectML result: provider=$($face.provider) ms=$($face.ms) tests=$($dml.provider_tests | ConvertTo-Json -Compress)"
@@ -214,7 +219,7 @@ jobs:
           dist-vendor\FaceRecognition-LicenseTool.exe keygen --out "$env:RUNNER_TEMP\k.pem"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           # A key that is not the engine's own must be refused; the window must build.
-          dist-vendor\FaceRecognition-LicenseTool.exe issue --key "$env:RUNNER_TEMP\k.pem" --machine AAAAA-AHTDD-2Z4MR-U3VBQ-AAAAA-AVQ --customer Test
+          dist-vendor\FaceRecognition-LicenseTool.exe issue --key "$env:RUNNER_TEMP\k.pem" --request FRQ2-AAAAA-AAAAA --customer Test
           if ($LASTEXITCODE -eq 0) { Write-Host "a foreign key was accepted"; exit 1 }
           dist-vendor\FaceRecognition-LicenseTool.exe selfcheck
           if ($LASTEXITCODE -ne 0) { Write-Host "the licence tool window could not be built"; exit 1 }
@@ -224,7 +229,7 @@ jobs:
         timeout-minutes: 15
         run: |
           # The models archive next to the setup, exactly as a user would place it.
-          Compress-Archive -Path ci-models\person, ci-models\face, ci-models\rec, ci-models\spoof -DestinationPath dist-installer\fr-models.zip
+          Compress-Archive -Path ci-models-enc\person, ci-models-enc\face, ci-models-enc\rec, ci-models-enc\spoof -DestinationPath dist-installer\fr-models.zip
           $setup = (Get-ChildItem dist-installer\*.exe)[0].FullName
           # -Wait would also wait for the engine the installer starts, so wait for the setup process only.
           $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -PassThru
@@ -340,7 +345,7 @@ jobs:
             The program needs a licence for each computer the engine runs on (docs/LICENSING.md) and talks HTTPS.
 
             The AI models are separate: download `fr-models.zip` (and `fr-models-ultra.zip` for the Ultra profile)
-            from the [AI models release](https://github.com/Bega2005/face_recognition/releases/tag/models-v1) into the same folder as the setup before running it.
+            from the [AI models release](https://github.com/Bega2005/face_recognition/releases/tag/models-v2) into the same folder as the setup before running it.
 
   windows-nvidia:
     # The NVIDIA setup: the engine built on ONNX Runtime GPU, with CUDA, cuDNN and TensorRT shipped beside it.
@@ -406,11 +411,12 @@ jobs:
         shell: pwsh
         run: |
           $env:FR_DATA_DIR = "$PWD\smoke-data"
-          $env:FR_MODELS_DIR = "$PWD\ci-models"
+          $env:FR_MODELS_DIR = "$PWD\ci-models-enc"
           $env:FR_NVIDIA_DIR = "$env:WORK\nvidia"
           $env:FR_ASSUME_GPU = "nvidia"
           $cli = "$env:WORK\dist\fr-engine\fr-engine-cli.exe"
-          & $cli selftest --profile balanced --out selftest-nvidia.json
+          & $cli encrypt-models ci-models ci-models-enc --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+          & $cli selftest --profile balanced --out selftest-nvidia.json --model-key c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
           $r = Get-Content selftest-nvidia.json -Raw | ConvertFrom-Json
           Write-Host "providers: $($r.hardware.providers -join ', ')"
           Write-Host "libraries loaded: $($r.nvidia_runtime.loaded -join ', ')"

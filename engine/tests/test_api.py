@@ -37,7 +37,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.4.0", "site_mode": "market",
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.5.0", "site_mode": "market",
                                                    "license": "valid", "license_mode": "any"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
@@ -213,8 +213,7 @@ def test_without_a_licence_only_the_licence_can_be_installed(client, tmp_path, m
 
     c, core = client, client.core
     assert c.get("/api/bootstrap").json()["license"] == "none"
-    code = c.get("/api/license").json()["machine_code"]
-    assert len(code.replace("-", "")) == 28
+    assert c.get("/api/license").json()["machine_code"].startswith("FRQ2-")
     # Nothing works: no setup, no sign-in, no data.
     for method, path in (("post", "/api/setup"), ("post", "/api/login"), ("get", "/api/persons"), ("get", "/api/cameras")):
         r = getattr(c, method)(path, json={}) if method == "post" else getattr(c, method)(path)
@@ -224,6 +223,10 @@ def test_without_a_licence_only_the_licence_can_be_installed(client, tmp_path, m
     pem = tmp_path / "license_private.pem"
     pem.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     monkeypatch.setattr(lic, "PUBLIC_KEYS", (license_tool.public_hex(key),))
+    rq = lic.request_private(key).public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    monkeypatch.setattr(lic, "REQUEST_KEYS", (rq.hex(),))
+    core.license.virtual, core.license._code = False, None
+    code = c.get("/api/license").json()["machine_code"]
     text, _ = license_tool.issue(str(pem), code, "Market Example", "6m", mode="market", cameras=1)
     assert c.post("/api/license", json={"token": text}).json()["state"] == "valid"
     # A market licence does not set up a hotel.

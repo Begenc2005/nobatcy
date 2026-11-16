@@ -11,7 +11,7 @@ export interface Person {
 export interface Camera { id: number; name: string; url: string; enabled: boolean; enrollment: boolean; zone_id: number | null; status: string; fps: number; in_view: number }
 export interface Zone { id: number; name: string; restricted: boolean; dwell_limit_s: number; kind: string }
 export interface LicenseInfo {
-  state: "valid" | "none" | "expired" | "wrong_machine" | "clock" | "invalid" | "wrong_mode";
+  state: "valid" | "none" | "expired" | "wrong_machine" | "clock" | "invalid" | "wrong_mode" | "vm"; virtual?: boolean;
   machine_code: string; id: string; customer: string; issued: string; expires: string | null; days_left: number | null;
   mode: string; cameras: number; warn: boolean;
 }

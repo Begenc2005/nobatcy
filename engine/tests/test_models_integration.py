@@ -34,8 +34,8 @@ def photo(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def core(tmp_path_factory):
-    c = Core(Paths(data_dir=tmp_path_factory.mktemp("data"), models_dir=Path(MODELS)), load_models=False)
+def core(tmp_path_factory, encrypted_models):
+    c = Core(Paths(data_dir=tmp_path_factory.mktemp("data"), models_dir=encrypted_models), load_models=False)
     c.settings = c.settings.model_copy(update={"profile": "cpu", "site_mode": "hotel"})
     c.load_models()
     assert c.ready, c.model_error

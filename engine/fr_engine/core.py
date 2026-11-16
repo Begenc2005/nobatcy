@@ -17,7 +17,7 @@ from .config import Paths, Settings
 from .gallery import Gallery
 from .journey import Visits
 from .license import LicenseManager
-from .models import Embedder, FaceDetector, Liveness, PersonDetector
+from .models import Embedder, FaceDetector, Liveness, PersonDetector, set_key as set_model_key
 from .readers import PassportHub
 from .store import (Camera, Embedding, Event, FaceSample, Person, Setting, User, Vault, Zone, open_db, utcnow)
 
@@ -121,12 +121,20 @@ class Core:
                 if now != was:
                     was = now
                     log.warning("licence is now %s", self.license.state)
-                    self.sync_cameras()
+                    self._after_licence_change()
             except Exception:  # noqa: BLE001
                 log.exception("licence watch failed")
 
     def license_changed(self) -> None:
         self.license.check(self.licence_site())
+        self._after_licence_change()
+
+    def _after_licence_change(self) -> None:
+        """A licence that became valid brings the key of the models: load them. One that ended takes it away."""
+        if not self.licensed:
+            set_model_key(None)
+        elif self._serving and not self.ready and not self.loading:
+            threading.Thread(target=self.load_models, daemon=True, name="load-models").start()
         self.sync_cameras()
 
     def _load_settings(self) -> Settings:
@@ -210,7 +218,12 @@ class Core:
             person = face = spoof = None
             embedders: list[Embedder] = []
             error = ""
-            if not (files["person"] and files["face"] and files["recognizers"]):
+            # The key of the model files comes out of the licence; without a valid licence there is none.
+            key = self.license.model_key()
+            set_model_key(key)
+            if key is None:
+                error = "license_required"
+            elif not (files["person"] and files["face"] and files["recognizers"]):
                 error = "models_missing"
                 log.warning("models missing in %s", self.paths.models_dir)
             else:
