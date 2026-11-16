@@ -43,6 +43,14 @@ jobs:
         run: |
           npm ci
           npm run build
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: licence-app/package-lock.json }
+      - name: Licence Studio - build, and check that the engine accepts its licences
+        working-directory: licence-app
+        run: |
+          npm ci
+          npm run build
+          npm test
 
   linux-server:
     # The Docker images of the Linux server: build both, run them, and run the real chain inside.
@@ -212,7 +220,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist-installer
 
-      - name: Licence tool for the vendor
+      - name: Command-line licence tool (kept for scripts; Licence Studio is the tool for people)
         shell: pwsh
         run: |
           pyinstaller --noconfirm --onefile --console --name FaceRecognition-LicenseTool --paths engine --distpath dist-vendor tools\license_tool.py | Out-Null
@@ -315,18 +323,6 @@ jobs:
           prerelease: true
           files: shots/*.png
           body: Pictures of the installed desktop app taken by the build. Safe to delete.
-
-      - name: Publish the vendor's licence tool (separate release, not for customers)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: vendor-tools
-          target_commitish: ${{ github.sha }}
-          name: Vendor tools - do not give to customers
-          make_latest: false
-          files: dist-vendor/FaceRecognition-LicenseTool.exe
-          body: |
-            `FaceRecognition-LicenseTool.exe` makes licences. It needs your private key file (`license_private.pem`),
-            which is not stored here. See docs/LICENSING.md. Built from ${{ github.sha }} (version ${{ env.FR_VERSION }}).
 
       - name: Publish to the release
         uses: softprops/action-gh-release@v2
@@ -479,3 +475,123 @@ jobs:
           files: |
             C:/frbuild/out/*.exe
             C:/frbuild/out/*.bin
+
+  licence-studio-windows:
+    # Licence Studio for Windows: a window, no console. Built on "[release]" and "[studio]" commits.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[release]') || contains(github.event.head_commit.message, '[studio]')))
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: licence-app/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: licence-app/src-tauri }
+      - name: Build
+        working-directory: licence-app
+        shell: pwsh
+        run: |
+          npm ci
+          npx tauri build --no-bundle
+          New-Item -ItemType Directory -Force ..\dist-vendor | Out-Null
+          Copy-Item src-tauri\target\release\licence-studio.exe ..\dist-vendor\FaceRecognition-LicenceStudio.exe
+          Get-Item ..\dist-vendor\FaceRecognition-LicenceStudio.exe | Format-List Name, Length
+      - name: Start it - a window and no console
+        shell: pwsh
+        run: |
+          # The program is built for the Windows subsystem: no console window can open.
+          $bytes = [IO.File]::ReadAllBytes("dist-vendor\FaceRecognition-LicenceStudio.exe")
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
+          Write-Host "PE subsystem: $subsystem (2 = Windows GUI, 3 = console)"
+          if ($subsystem -ne 2) { exit 1 }
+          $p = Start-Process "dist-vendor\FaceRecognition-LicenceStudio.exe" -PassThru
+          $title = ""
+          for ($i = 0; $i -lt 30 -and -not $title; $i++) { Start-Sleep 2; $p.Refresh(); $title = $p.MainWindowTitle }
+          Write-Host "window title: '$title'"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$env:RUNNER_TEMP\studio-windows.png")
+          $alive = -not $p.HasExited
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not $alive -or $title -ne "Licence Studio") { exit 1 }
+      - name: Keep the screenshot
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-screens
+          prerelease: true
+          files: ${{ runner.temp }}/studio-windows.png
+      - name: Publish (vendor tools - not for customers)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vendor-tools
+          target_commitish: ${{ github.sha }}
+          name: Vendor tools - do not give to customers
+          make_latest: false
+          files: dist-vendor/FaceRecognition-LicenceStudio.exe
+          body: |
+            **Licence Studio** makes licences for Face Recognition. It needs your private key file (`license_private.pem`),
+            which is never stored here; the app keeps it encrypted with your PIN.
+
+            - `FaceRecognition-LicenceStudio.exe` - Windows 10 / 11, no installation.
+            - `FaceRecognition-LicenceStudio.apk` - Android 6 and later.
+
+            See docs/LICENSING.md.
+      - name: Remove the old command-line tool from the vendor tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release delete-asset vendor-tools FaceRecognition-LicenseTool.exe --yes -R ${{ github.repository }}; exit 0
+
+  licence-studio-android:
+    # Licence Studio for Android. Signing needs the secrets STUDIO_KEYSTORE_B64 and STUDIO_KEYSTORE_PASSWORD;
+    # without them the APK is built and checked but not published.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[release]') || contains(github.event.head_commit.message, '[studio]')))
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.STUDIO_KEYSTORE_B64 }}
+      STUDIO_KEYSTORE_PASSWORD: ${{ secrets.STUDIO_KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: licence-app/package-lock.json }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - name: Build
+        working-directory: licence-app
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/studio.p12"
+            export STUDIO_KEYSTORE="$RUNNER_TEMP/studio.p12"
+          fi
+          cd android && ./gradlew --no-daemon assembleRelease
+          ls -l app/build/outputs/apk/release/
+      - name: Check the APK
+        working-directory: licence-app/android/app/build/outputs/apk/release
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging app-release*.apk | grep -E "^package|application-label"
+          if [ -f app-release.apk ]; then
+            "$BT/apksigner" verify --print-certs app-release.apk | grep "certificate DN"
+            mkdir -p "$GITHUB_WORKSPACE/dist-vendor" && cp app-release.apk "$GITHUB_WORKSPACE/dist-vendor/FaceRecognition-LicenceStudio.apk"
+          else
+            echo "No signing secrets: the APK was built unsigned and is not published."
+          fi
+      - name: Publish (vendor tools - not for customers)
+        if: env.KEYSTORE_B64 != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vendor-tools
+          make_latest: false
+          files: dist-vendor/FaceRecognition-LicenceStudio.apk

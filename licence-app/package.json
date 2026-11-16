@@ -1,0 +1,38 @@
+{
+  "name": "face-recognition-licence-studio",
+  "private": true,
+  "version": "0.6.0",
+  "type": "module",
+  "scripts": {
+    "sync": "node scripts/sync-constants.mjs",
+    "dev": "npm run sync && vite",
+    "build": "npm run sync && tsc --noEmit && vite build",
+    "test": "npm run sync && tsx test/interop.ts",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@capacitor/clipboard": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/share": "^7.0.0",
+    "@fontsource-variable/onest": "^5.1.0",
+    "@fontsource/jetbrains-mono": "^5.1.0",
+    "@noble/ciphers": "^1.2.1",
+    "@noble/curves": "^1.8.1",
+    "@noble/hashes": "^1.7.1",
+    "@tauri-apps/api": "^2.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "@tauri-apps/cli": "^2.1.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

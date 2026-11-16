@@ -111,6 +111,7 @@ the target PC to confirm it.
 ## Licence
 
 The engine needs a licence for the computer it runs on; the first screen shows that computer's request code.
+Licences are made with **Licence Studio** (Windows and Android, `licence-app/`).
 How licences are made and what is checked: [docs/LICENSING.md](docs/LICENSING.md).
 
 ## HTTPS

@@ -17,3 +17,8 @@ console/src-tauri/gen/
 license_private*.pem
 licenses.csv
 *.frlic
+
+# Signing keys of the apps
+*.p12
+*.jks
+*.keystore

@@ -8,13 +8,25 @@ a licence.
 
 1. The customer installs the program. The first screen shows the **request code** of that computer (a long text
    starting with `FRQ2-`; *Copy* or *Save as file*). They send it to you.
-2. You open **FaceRecognition-LicenseTool.exe** (release "Vendor tools"), choose your private key file, paste the
-   request code, enter the customer name and the term (1 month, 6 months, 1 year, lifetime, or any end date) and
-   press *Make licence*. Optionally fix the site type (hotel / market) and the number of cameras.
+2. You open **Licence Studio** - `FaceRecognition-LicenceStudio.exe` on Windows or `FaceRecognition-LicenceStudio.apk`
+   on Android (release "Vendor tools") - paste the request code, enter the customer, the term (1 month, 6 months,
+   1 year, lifetime or any end date), optionally the site type and the number of cameras, and press *Make licence*.
 3. You send the licence text (or the `.frlic` file) to the customer. They paste it on the licence screen and press
    *Activate*. No internet connection is needed at any point.
 
-The tool keeps a register of every licence it makes in `licenses.csv` next to the key file.
+## Licence Studio
+
+- The first time, it asks for `license_private.pem` (choose the file or paste its contents) and a PIN of at least
+  6 characters. The key is then stored on that device only, encrypted with the PIN (scrypt + AES-256-GCM); the file
+  itself is not needed there any more. Five wrong PINs make every further try wait longer.
+- It locks itself after 5 minutes without use; on Android also as soon as you leave the app. Android does not back
+  up its data, and screenshots of it are blocked.
+- *Issued* lists every licence made on that device, can copy or send a licence again and export the list as CSV.
+- Windows saves licence files into `Documents\Face Recognition Licences`; Android sends them to any app (mail,
+  Telegram, WhatsApp ...).
+- The app works fully offline. Each build is checked against the engine: a licence it makes is installed by the
+  real engine code, which gets the key of the models out of it.
+- The command-line tool `tools/license_tool.py` stays in the repository for scripts and for `encrypt-models`.
 
 In Server / Station mode only the server needs a licence; stations are free.
 
