@@ -4,7 +4,7 @@
 ;   Station   : console only, connects to a server
 #define AppVersion GetEnv("FR_VERSION")
 #if AppVersion == ""
-  #define AppVersion "0.5.0"
+  #define AppVersion "0.5.1"
 #endif
 ; Build inputs (set by CI). FR_NVIDIA_DIR switches to the NVIDIA build: CUDA, cuDNN and TensorRT are added.
 #define EngineDir GetEnv("FR_ENGINE_DIR")
@@ -56,6 +56,11 @@ SolidCompression=yes
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
+
+[Messages]
+; The Turkish translation shipped with the installer builder says "Sonraki" here although the button reads "Kur".
+tr.ReadyLabel2a=Kuruluma başlamak için Kur üzerine, ayarları gözden geçirip değiştirmek için Önceki üzerine tıklayın.
+tr.ReadyLabel2b=Kuruluma başlamak için Kur üzerine tıklayın.
 
 [CustomMessages]
 en.TypeSingle=Single PC (engine and console on this computer)
