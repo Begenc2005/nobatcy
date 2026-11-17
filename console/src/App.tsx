@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, getToken, pref, setToken, socket, type Ev, type PassportRead, type Role, type Settings, type Stats, type User } from "./api";
+import { isDesktop, parseAddress, quit } from "./desktop";
+import { api, ApiError, getServer, getToken, pref, setToken, socket, type Ev, type PassportRead, type Role, type Settings, type Stats, type User } from "./api";
 import { LANG_NAMES, LANGS, translate, type Lang } from "./i18n";
 import Accounts from "./pages/Accounts";
 import Auth from "./pages/Auth";
@@ -8,7 +9,7 @@ import Events from "./pages/Events";
 import Live from "./pages/Live";
 import People from "./pages/People";
 import SettingsPage from "./pages/SettingsPage";
-import { AppCtx, beep, Icon, Seg, type Ctx } from "./ui";
+import { AppCtx, beep, Icon, Seg, type Ctx, Modal } from "./ui";
 
 const RANK: Record<Role, number> = { viewer: 1, admin: 2, superadmin: 3 };
 type Toast = { id: number; text: string; kind: "info" | "alert" };
@@ -25,6 +26,7 @@ export default function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [lastEvents, setLastEvents] = useState<Ev[]>([]);
   const [menu, setMenu] = useState<"" | "lang" | "user">("");
+  const [power, setPower] = useState(false);
   const [engineState, setEngineState] = useState<{ state: string; reembed: { running: boolean; done: number; total: number } } | null>(null);
   const [passport, setPassport] = useState<PassportRead | null>(null);
   const [lic, setLic] = useState<{ state: string; days_left: number | null; warn: boolean } | null>(null);
@@ -148,6 +150,11 @@ export default function App() {
               onClick={() => setThemeState(theme === "dark" ? "light" : "dark")}>
               <Icon name={theme === "dark" ? "sun" : "moon"} />
             </button>
+            {(isDesktop() || RANK[user.role] >= RANK.admin) && (
+              <button className="btn icon" aria-label={t("power.title")} title={t("power.title")} onClick={() => setPower(true)}>
+                <Icon name="power" />
+              </button>
+            )}
             <div style={{ position: "relative" }}>
               <button className="btn round" aria-haspopup="menu" aria-expanded={menu === "user"} style={{ paddingLeft: 6 }}
                 onClick={(e) => { e.stopPropagation(); setMenu(menu === "user" ? "" : "user"); }}>
@@ -166,6 +173,9 @@ export default function App() {
           </div>
         </header>
 
+        {power && (
+          <PowerDialog t={t} role={user.role} onClose={() => setPower(false)} toast={toast} />
+        )}
         {engineState?.state === "loading" && (
           <div className="glass panel pop row" role="status" style={{ padding: "14px 20px", gap: 14 }}>
             <span className="dot wait" />
@@ -225,5 +235,43 @@ export default function App() {
         </div>
       </div>
     </AppCtx.Provider>
+  );
+}
+
+/** Stop the engine (cameras released, nothing recognised) and close, or close the window only. */
+function PowerDialog({ t, role, onClose, toast }: { t: (k: string, v?: Record<string, string | number>) => string; role: Role; onClose: () => void; toast: (s: string, kind?: "info" | "alert") => void }) {
+  const [busy, setBusy] = useState(false);
+  const [stopped, setStopped] = useState(false);
+  const local = !!parseAddress(getServer())?.loopback;
+  const mayStop = role === "superadmin" || (RANK[role] >= RANK.admin && local);
+  const stop = async () => {
+    setBusy(true);
+    try {
+      await api("/api/system/shutdown", { method: "POST" });
+      if (isDesktop()) await quit(); else setStopped(true);
+    } catch (e) { toast(e instanceof ApiError && e.code === "forbidden" ? t("power.no_right") : t("err.network"), "alert"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Modal title={t("power.title")} onClose={onClose}>
+      {stopped ? <p>{t("power.stopped")}</p> : (
+        <div className="col" style={{ gap: 14 }}>
+          {RANK[role] >= RANK.admin && (
+            <div className="col" style={{ gap: 6 }}>
+              <button className="btn primary" disabled={busy || !mayStop} onClick={stop}>
+                {busy && <span className="spinner" />}<Icon name="power" size={18} />{t("power.stop")}
+              </button>
+              <span className="tiny mute">{mayStop ? (local ? t("power.stop_hint") : `${t("power.stop_server")} ${t("power.stop_hint")}`) : t("power.no_right")}</span>
+            </div>
+          )}
+          {isDesktop() && (
+            <div className="col" style={{ gap: 6 }}>
+              <button className="btn" disabled={busy} onClick={() => quit()}>{t("power.close")}</button>
+              <span className="tiny mute">{t("power.close_hint")}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
   );
 }

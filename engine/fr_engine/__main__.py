@@ -154,7 +154,13 @@ def main(argv: list[str] | None = None) -> int:
     paths = Paths.from_env()
     paths.ensure()
     if sys.stdout is None or sys.stderr is None:  # windowed build on Windows: keep a log file instead
-        log = open(paths.data_dir / "engine.log", "a", buffering=1, encoding="utf-8")
+        path = paths.data_dir / "engine.log"
+        try:  # one old log is kept; the log never grows beyond about 20 MB in all
+            if path.exists() and path.stat().st_size > 10 * 1024 * 1024:
+                path.replace(paths.data_dir / "engine.old.log")
+        except OSError:
+            pass
+        log = open(path, "a", buffering=1, encoding="utf-8")
         sys.stdout = sys.stderr = log
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -277,7 +283,8 @@ def main(argv: list[str] | None = None) -> int:
         core.tls.ensure()
         secure = {"ssl_certfile": str(core.tls.cert), "ssl_keyfile": str(core.tls.key),
                   "ssl_keyfile_password": core.tls.password()}
-    config = uvicorn.Config(create_app(core, ui), host=args.host, port=args.port, log_level="info", use_colors=False, **secure)
+    config = uvicorn.Config(create_app(core, ui), host=args.host, port=args.port, log_level="info", use_colors=False,
+                            timeout_graceful_shutdown=5, **secure)
     config.load()
 
     def keep_certificate_current() -> None:
@@ -291,8 +298,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if core.tls is not None:
         threading.Thread(target=keep_certificate_current, daemon=True, name="tls").start()
+    server = uvicorn.Server(config)
+
+    def request_exit() -> None:
+        """The stop button of the console: a clean stop, and a hard one if something hangs."""
+        server.should_exit = True
+        killer = threading.Timer(20.0, lambda: os._exit(0))
+        killer.daemon = True
+        killer.start()
+
+    core.request_exit = request_exit
     try:
-        uvicorn.Server(config).run()
+        server.run()
     finally:
         core.shutdown()
     return 0

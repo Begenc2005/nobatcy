@@ -46,6 +46,7 @@ const PATHS: Record<string, ReactNode> = {
   scan: <><path d="M4 8V6a2 2 0 012-2h2M16 4h2a2 2 0 012 2v2M20 16v2a2 2 0 01-2 2h-2M8 20H6a2 2 0 01-2-2v-2" /><circle cx="12" cy="10.500" r="2.600" /><path d="M7.500 16.500c1-1.800 2.600-2.700 4.500-2.700s3.500.900 4.500 2.700" /></>,
   alert: <><path d="M12 4l9 16H3l9-16z" /><path d="M12 10v4M12 17v.500" /></>,
   check: <path d="M5 12.500l4.500 4.500L19 7.500" />,
+  power: <><path d="M12 3v8" /><path d="M7.05 6.3a7.5 7.5 0 1 0 9.9 0" /></>,
   out: <path d="M10 5H6a2 2 0 00-2 2v10a2 2 0 002 2h4M15 8l4 4-4 4M19 12H9" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />,
   chevron: <path d="M6 9l6 6 6-6" />,

@@ -37,7 +37,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.5.1", "site_mode": "market",
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.5.2", "site_mode": "market",
                                                    "license": "valid", "license_mode": "any"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
@@ -254,3 +254,20 @@ def test_without_a_licence_only_the_licence_can_be_installed(client, tmp_path, m
     got = c.post("/api/license", json={"token": renewed}).json()
     assert got.get("state") == "valid", got
     assert core.state != "unlicensed" and len(core.workers) == 1
+
+
+def test_stop_button(client):
+    c, tokens = client, setup(client)
+    stopped = []
+    client.core.request_exit = lambda: stopped.append(True)
+    try:
+        assert c.post("/api/system/shutdown", headers=auth(tokens["viewer"])).status_code == 403
+        # The test client is not on this computer's loopback address: only the Super Admin may stop it from there.
+        assert c.post("/api/system/shutdown", headers=auth(tokens["admin"])).status_code == 403
+        r = c.post("/api/system/shutdown", headers=auth(tokens["superadmin"])).json()
+        assert r == {"ok": True, "stopping": True}
+        time.sleep(0.8)
+        assert stopped == [True]
+        assert any(a["action"] == "system.shutdown" for a in c.get("/api/audit", headers=auth(tokens["superadmin"])).json())
+    finally:
+        client.core.request_exit = None

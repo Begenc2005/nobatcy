@@ -61,6 +61,9 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; }
+/* Windows touchpads and touch screens let the whole page bounce (elastic overscroll): the window is no page. */
+html, body { overscroll-behavior: none; }
+html { background: var(--bg); }
 body {
   margin: 0;
   font-family: var(--sans);
@@ -307,3 +310,6 @@ dl.kv dd { white-space: pre-line; overflow-wrap: anywhere; }
 
 /* A list that would be cut off by a short dialog opens in the flow of the form. */
 .menu.wide.inline { position: static; margin-top: 8px; }
+
+.spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }

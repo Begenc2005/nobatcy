@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { isDesktop, LOCAL, localEngine, parseAddress, portOpen, startEngine, trustLocalEngine, trustServer } from "../desktop";
 import { api, ApiError, getServer, setServer, setToken, type User } from "../api";
 import { LANG_NAMES, LANGS, type Lang } from "../i18n";
 import { Field, Icon, Seg, Select } from "../ui";
@@ -7,17 +8,44 @@ import LicenseBox from "./License";
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
 export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang: (l: Lang) => void; t: T; onUser: (u: User) => void }) {
-  const [state, setState] = useState<"checking" | "offline" | "license" | "setup" | "login">("checking");
+  const [state, setState] = useState<"checking" | "starting" | "offline" | "license" | "setup" | "login">("checking");
+  // Why the engine could not be reached, as far as the desktop window can tell.
+  const [problem, setProblem] = useState<"" | "http" | "not_running" | "not_started" | "certificate" | "unreachable">("");
+  const [hasLocal, setHasLocal] = useState(false);
+  const started = useRef(false);
+  useEffect(() => { localEngine().then(setHasLocal); }, []);
   const [modes, setModes] = useState(["hotel", "market"]);
   const [server, setServerInput] = useState(getServer());
   const [form, setForm] = useState({ username: "", password: "", password2: "", display_name: "", site_mode: "hotel" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  /** Find out why the engine does not answer, and fix what can be fixed here: start it, if it is this computer's. */
+  const diagnose = useCallback(async (): Promise<boolean> => {
+    const a = parseAddress(getServer());
+    if (!a) { setProblem("unreachable"); return false; }
+    if (!a.https) { setProblem("http"); return false; }
+    if (!isDesktop()) { setProblem("unreachable"); return false; }
+    if (await portOpen(a.host, a.port)) { setProblem("certificate"); return false; }
+    if (!a.loopback) { setProblem("unreachable"); return false; }
+    if (!(await localEngine()) || started.current) { setProblem(started.current ? "not_started" : "not_running"); return false; }
+    // The engine of this computer is not running (stopped with the stop button, or not yet started): start it.
+    started.current = true;
+    setState("starting");
+    try { await startEngine(); } catch { setProblem("not_started"); return false; }
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      try { await api("/api/health"); return true; } catch { /* still starting */ }
+    }
+    setProblem("not_started");
+    return false;
+  }, []);
+
   const check = useCallback(() => {
     setState("checking");
     api<{ needs_setup: boolean; license?: string; license_mode?: string }>("/api/bootstrap")
       .then((b) => {
+        setProblem("");
         // No valid licence: nothing else is offered. After a licence has run out, signing in still
         // works so the stored records can be looked at.
         const lic = b.license ?? "valid";
@@ -28,8 +56,11 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
         }
         setState(b.needs_setup ? "setup" : "login");
       })
-      .catch(() => setState("offline"));
-  }, []);
+      .catch(async () => {
+        if (await diagnose()) return check();
+        setState("offline");
+      });
+  }, [diagnose]);
   useEffect(check, [check]);
 
   const submit = async (e: FormEvent) => {
@@ -69,15 +100,40 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
         </div>
 
         {state === "checking" && <p className="mute">{t("loading")}</p>}
+        {state === "starting" && (
+          <div className="row" style={{ gap: 12 }} role="status"><span className="spinner" /><span>{t("auth.starting")}</span></div>
+        )}
 
         {state === "offline" && (
           <>
-            <p style={{ color: "var(--danger)", fontWeight: 600 }}>{t("auth.no_connection")}</p>
+            <div className="col" style={{ gap: 6 }}>
+              <p style={{ color: "var(--danger)", fontWeight: 600 }}>{t(`auth.problem.${problem || "unreachable"}`)}</p>
+              <p className="small mute">{t(`auth.problem.${problem || "unreachable"}_hint`, { address: getServer() })}</p>
+            </div>
+            {problem === "certificate" && (() => {
+              const a = parseAddress(getServer());
+              const local = !!a?.loopback && hasLocal;
+              return (
+                <button type="button" className="btn primary" disabled={busy} onClick={async () => {
+                  if (!a) return;
+                  setBusy(true);
+                  try {
+                    if (local) { await trustLocalEngine(); check(); } else { await trustServer(a.host, a.port); }
+                  } catch { setError(t("auth.trust_declined")); } finally { setBusy(false); }
+                }}><Icon name="check" size={18} />{t(local ? "auth.trust_this" : "auth.trust_server")}</button>
+              );
+            })()}
+            {hasLocal && getServer() !== LOCAL && (
+              <button type="button" className="btn primary" onClick={() => { setServer(LOCAL); setServerInput(LOCAL); started.current = false; check(); }}>
+                {t("auth.this_pc")}
+              </button>
+            )}
             <Field label={t("auth.server")} hint={t("auth.server_hint")}>
-              <input className="input mono" value={server} onChange={(e) => setServerInput(e.target.value)} />
+              <input className="input mono" value={server} onChange={(e) => setServerInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { setServer(server); setServerInput(getServer()); started.current = false; check(); } }} />
             </Field>
-            <button type="button" className="btn primary" onClick={() => { setServer(server); check(); }}>{t("connect")}</button>
-            <p className="tiny mute">{t("auth.tls_hint")}</p>
+            {error && <p role="alert" className="small" style={{ color: "var(--danger)" }}>{error}</p>}
+            <button type="button" className="btn" onClick={() => { setServer(server); setServerInput(getServer()); started.current = false; check(); }}>{t("connect")}</button>
           </>
         )}
         {state === "license" && (

@@ -173,7 +173,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     # ---------------------------------------------------- bootstrap & auth
     # ------------------------------------------------------------- licence
     OPEN = ("/api/health", "/api/bootstrap", "/api/license", "/api/tls")
-    WHEN_EXPIRED = ("/api/login", "/api/logout", "/api/me")
+    WHEN_EXPIRED = ("/api/login", "/api/logout", "/api/me", "/api/system/shutdown")
 
     @app.middleware("http")
     async def licence_gate(request: Request, call_next):
@@ -291,6 +291,25 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     def me(user: User = Depends(viewer)):
         return user_out(user)
 
+    @app.post("/api/system/shutdown")
+    def system_shutdown(request: Request, user: User = Depends(admin), db=Depends(db_dep)):
+        """Stop the engine: cameras are released and nothing runs until it is started again.
+
+        An admin may do it from the engine's own computer; from elsewhere on the network (a station
+        stopping the server for everyone) only the Super Admin may.
+        """
+        client = request.client.host if request.client else ""
+        local = client in ("127.0.0.1", "::1", "localhost")
+        if user.role != "superadmin" and not local:
+            raise HTTPException(403, "forbidden")
+        audit(db, user, "system.shutdown", "this computer" if local else client)
+        db.commit()
+        stop = getattr(core, "request_exit", None)
+        if stop is not None:
+            import threading
+
+            threading.Timer(0.4, stop).start()  # answer first, then stop
+        return {"ok": True, "stopping": stop is not None}
     @app.post("/api/me/password")
     def my_password(body: PasswordIn, authorization: str = Header(default=""), user: User = Depends(viewer),
                     db=Depends(db_dep)):

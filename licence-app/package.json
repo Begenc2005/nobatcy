@@ -1,7 +1,7 @@
 {
   "name": "face-recognition-licence-studio",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "type": "module",
   "scripts": {
     "sync": "node scripts/sync-constants.mjs",
