@@ -1,19 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, getServer, setServer, type EngineInfo, type Settings } from "../api";
 import { LANG_NAMES, LANGS, type Lang } from "../i18n";
-import { errorText, Field, Seg, Select, Switch, useApp } from "../ui";
+import { errorText, Field, Icon, Seg, Select, Switch, useApp } from "../ui";
 import LicenseBox from "./License";
 
 const PROFILES = ["auto", "cpu", "light", "balanced", "ultra"];
 type Rec = Settings["recognition"];
 
-function Slider({ label, value, min, max, step, pct, onChange, disabled }: {
-  label: string; value: number; min: number; max: number; step: number; pct?: boolean; onChange: (v: number) => void; disabled: boolean;
+function Slider({ label, hint, value, rec, recLabel, min, max, step, pct, onChange, disabled }: {
+  label: string; hint: string; value: number; rec?: number; recLabel: string; min: number; max: number; step: number; pct?: boolean;
+  onChange: (v: number) => void; disabled: boolean;
 }) {
+  const show = (v: number) => (pct ? `${Math.round(v * 100)}%` : String(v));
+  const off = rec !== undefined && Math.abs(rec - value) > step / 2;
   return (
-    <label className="col" style={{ gap: 4, fontSize: 14 }}>
-      <span className="row between"><span>{label}</span><b className="mono">{pct ? `${Math.round(value * 100)}%` : value}</b></span>
+    <label className="col setting" style={{ gap: 6, fontSize: 14 }}>
+      <span className="row between" style={{ alignItems: "baseline" }}><b style={{ fontWeight: 600 }}>{label}</b><b className="mono">{show(value)}</b></span>
       <input type="range" min={min} max={max} step={step} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="small mute" style={{ lineHeight: 1.45 }}>{hint}</span>
+      {rec !== undefined && (
+        <span className={`tiny ${off ? "" : "mute"}`} style={off ? { color: "var(--signal)", fontWeight: 600 } : undefined}>
+          {recLabel}: {show(rec)}
+        </span>
+      )}
     </label>
   );
 }
@@ -23,9 +32,13 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
 }) {
   const { t, lang, can, toast, settings, reloadSettings, go, user } = useApp();
   const edit = can("admin");
+  // Each rank sees only what it may change: a viewer its own preferences, an admin also the engine, the super admin also the licence.
+  const tabs = user.role === "superadmin" ? ["general", "recognition", "engine", "license"] : edit ? ["general", "recognition", "engine"] : ["general"];
   const [tab, setTab] = useState(() => {
-    try { const x = sessionStorage.getItem("fr.tab"); sessionStorage.removeItem("fr.tab"); return x || "general"; } catch { return "general"; }
+    try { const x = sessionStorage.getItem("fr.tab"); sessionStorage.removeItem("fr.tab"); return x && tabs.includes(x) ? x : "general"; } catch { return "general"; }
   });
+  const [defaults, setDefaults] = useState<Settings | null>(null);
+  useEffect(() => { if (edit) api<Settings>("/api/settings/defaults").then(setDefaults).catch(() => undefined); }, [edit]);
   const [tls, setTls] = useState<{ enabled: boolean; fingerprint?: string } | null>(null);
   useEffect(() => { api<{ enabled: boolean; fingerprint?: string }>("/api/tls").then(setTls).catch(() => undefined); }, []);
   const [s, setS] = useState<Settings | null>(settings);
@@ -72,9 +85,8 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
     <>
       <div className="page-head">
         <h1>{t("nav.settings")}</h1>
-        <Seg value={tab} onChange={setTab} options={["general", "recognition", "engine", "license"].map((x) => ({ value: x, label: t(`set.${x}`) }))} />
+        {tabs.length > 1 && <Seg value={tab} onChange={setTab} options={tabs.map((x) => ({ value: x, label: t(`set.${x}`) }))} />}
       </div>
-      {!edit && <p className="small mute" style={{ padding: "0 6px" }}>{t("set.readonly")}</p>}
 
       {tab === "general" && s && (
         <div className="bento stagger">
@@ -98,7 +110,7 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
               </div>
             )}
           </section>
-          <section className="glass panel col" style={{ flex: "1 1 340px" }}>
+          {edit && <section className="glass panel col" style={{ flex: "1 1 340px" }}>
             <div className="col" style={{ gap: 8 }}>
               <span className="small mute" style={{ fontWeight: 500 }}>{t("set.site_mode")}</span>
               <div className="row wrap" style={{ gap: 10 }}>
@@ -114,8 +126,8 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
                 onChange={(e) => setS({ ...s, storage: { retention_days: Number(e.target.value) || 30 } })}
                 onBlur={() => edit && save(s)} />
             </Field>
-          </section>
-          {s.site_mode === "market" && s.market && (
+          </section>}
+          {edit && s.site_mode === "market" && s.market && (
             <section className="glass panel col" style={{ flex: "1 1 340px" }}>
               <h2 style={{ fontSize: 18 }}>{t("set.market")}</h2>
               <Switch label={t("set.exit_rule")} checked={s.market.exit_rule} disabled={!edit} onChange={(v) => save({ ...s, market: { ...s.market, exit_rule: v } })} />
@@ -175,33 +187,54 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
         </div>
       )}
 
-      {tab === "license" && (
+      {tab === "license" && user.role === "superadmin" && (
         <section className="glass panel col" style={{ maxWidth: 720 }}>
           <h2 style={{ fontSize: 18 }}>{t("lic.title")}</h2>
           <LicenseBox t={t} canInstall={user.role === "superadmin"} />
         </section>
       )}
-      {tab === "recognition" && s && (
-        <section className="glass panel col pop" style={{ gap: 18 }}>
-          <div className="form-grid" style={{ gap: 22 }}>
-            <Slider label={t("thr.person_conf")} pct min={0.2} max={0.9} step={0.01} value={s.detection.person_conf} disabled={!edit}
-              onChange={(v) => setS({ ...s, detection: { ...s.detection, person_conf: v } })} />
-            <Slider label={t("thr.quality_min")} pct min={0.1} max={0.8} step={0.01} value={s.recognition.quality_min} disabled={!edit} onChange={(v) => rec("quality_min", v)} />
-            <Slider label={t("thr.min_good_frames")} min={1} max={10} step={1} value={s.recognition.min_good_frames} disabled={!edit} onChange={(v) => rec("min_good_frames", v)} />
-            <Slider label={t("thr.accept")} pct min={0.2} max={0.8} step={0.01} value={s.recognition.accept_similarity} disabled={!edit} onChange={(v) => rec("accept_similarity", v)} />
-            <Slider label={t("thr.margin")} pct min={0} max={0.3} step={0.01} value={s.recognition.margin} disabled={!edit} onChange={(v) => rec("margin", v)} />
-            <Slider label={t("thr.unknown_frames")} min={2} max={20} step={1} value={s.recognition.unknown_frames} disabled={!edit} onChange={(v) => rec("unknown_frames", v)} />
-            <Slider label={t("thr.unknown_sim")} pct min={0.05} max={0.5} step={0.01} value={s.recognition.unknown_similarity} disabled={!edit} onChange={(v) => rec("unknown_similarity", v)} />
-            <Slider label={t("thr.recheck")} min={0.5} max={10} step={0.5} value={s.recognition.recheck_seconds} disabled={!edit} onChange={(v) => rec("recheck_seconds", v)} />
-            <Slider label={t("thr.fusion")} pct min={0} max={1} step={0.05} value={s.recognition.fusion_lvface} disabled={!edit} onChange={(v) => rec("fusion_lvface", v)} />
-            <Slider label={t("thr.cooldown")} min={0} max={600} step={10} value={s.recognition.event_cooldown_seconds} disabled={!edit} onChange={(v) => rec("event_cooldown_seconds", v)} />
+      {tab === "recognition" && s && edit && (
+        <section className="glass panel col pop" style={{ gap: 20 }}>
+          <div className="row between wrap" style={{ gap: 12 }}>
+            <p className="small mute" style={{ maxWidth: 760, lineHeight: 1.5 }}>{t("thr.intro")}</p>
+            {defaults && (
+              <button className="btn" onClick={() => setS({ ...s, detection: defaults.detection, recognition: defaults.recognition })}>
+                <Icon name="refresh" size={18} />{t("thr.reset")}
+              </button>
+            )}
           </div>
-          <Switch label={t("thr.liveness")} checked={s.recognition.liveness_on_enroll} disabled={!edit} onChange={(v) => rec("liveness_on_enroll", v)} />
-          {edit && <div className="row" style={{ justifyContent: "flex-end" }}><button className="btn primary" onClick={() => save(s)}>{t("save")}</button></div>}
+          <h3 className="set-group">{t("thr.g_detect")}</h3>
+          <div className="form-grid wide-grid">
+            <Slider label={t("thr.person_conf")} hint={t("thr.person_conf_h")} rec={defaults?.detection.person_conf} recLabel={t("thr.recommended")} pct min={0.2} max={0.9} step={0.01} value={s.detection.person_conf} disabled={!edit}
+              onChange={(v) => setS({ ...s, detection: { ...s.detection, person_conf: v } })} />
+            <Slider label={t("thr.quality_min")} hint={t("thr.quality_min_h")} rec={defaults?.recognition.quality_min} recLabel={t("thr.recommended")} pct min={0.1} max={0.8} step={0.01} value={s.recognition.quality_min} disabled={!edit} onChange={(v) => rec("quality_min", v)} />
+          </div>
+          <h3 className="set-group">{t("thr.g_known")}</h3>
+          <div className="form-grid wide-grid">
+            <Slider label={t("thr.accept")} hint={t("thr.accept_h")} rec={defaults?.recognition.accept_similarity} recLabel={t("thr.recommended")} pct min={0.2} max={0.8} step={0.01} value={s.recognition.accept_similarity} disabled={!edit} onChange={(v) => rec("accept_similarity", v)} />
+            <Slider label={t("thr.margin")} hint={t("thr.margin_h")} rec={defaults?.recognition.margin} recLabel={t("thr.recommended")} pct min={0} max={0.3} step={0.01} value={s.recognition.margin} disabled={!edit} onChange={(v) => rec("margin", v)} />
+            <Slider label={t("thr.min_good_frames")} hint={t("thr.min_good_frames_h")} rec={defaults?.recognition.min_good_frames} recLabel={t("thr.recommended")} min={1} max={10} step={1} value={s.recognition.min_good_frames} disabled={!edit} onChange={(v) => rec("min_good_frames", v)} />
+            <Slider label={t("thr.recheck")} hint={t("thr.recheck_h")} rec={defaults?.recognition.recheck_seconds} recLabel={t("thr.recommended")} min={0.5} max={10} step={0.5} value={s.recognition.recheck_seconds} disabled={!edit} onChange={(v) => rec("recheck_seconds", v)} />
+            <Slider label={t("thr.fusion")} hint={t("thr.fusion_h")} rec={defaults?.recognition.fusion_lvface} recLabel={t("thr.recommended")} pct min={0} max={1} step={0.05} value={s.recognition.fusion_lvface} disabled={!edit} onChange={(v) => rec("fusion_lvface", v)} />
+          </div>
+          <h3 className="set-group">{t("thr.g_unknown")}</h3>
+          <div className="form-grid wide-grid">
+            <Slider label={t("thr.unknown_sim")} hint={t("thr.unknown_sim_h")} rec={defaults?.recognition.unknown_similarity} recLabel={t("thr.recommended")} pct min={0.05} max={0.5} step={0.01} value={s.recognition.unknown_similarity} disabled={!edit} onChange={(v) => rec("unknown_similarity", v)} />
+            <Slider label={t("thr.unknown_frames")} hint={t("thr.unknown_frames_h")} rec={defaults?.recognition.unknown_frames} recLabel={t("thr.recommended")} min={2} max={20} step={1} value={s.recognition.unknown_frames} disabled={!edit} onChange={(v) => rec("unknown_frames", v)} />
+          </div>
+          <h3 className="set-group">{t("thr.g_events")}</h3>
+          <div className="form-grid wide-grid">
+            <Slider label={t("thr.cooldown")} hint={t("thr.cooldown_h")} rec={defaults?.recognition.event_cooldown_seconds} recLabel={t("thr.recommended")} min={0} max={600} step={10} value={s.recognition.event_cooldown_seconds} disabled={!edit} onChange={(v) => rec("event_cooldown_seconds", v)} />
+          </div>
+          <div className="col" style={{ gap: 6 }}>
+            <Switch label={t("thr.liveness")} checked={s.recognition.liveness_on_enroll} disabled={!edit} onChange={(v) => rec("liveness_on_enroll", v)} />
+            <span className="small mute" style={{ lineHeight: 1.45 }}>{t("thr.liveness_h")}</span>
+          </div>
+          <div className="row" style={{ justifyContent: "flex-end" }}><button className="btn primary" onClick={() => save(s)}>{t("save")}</button></div>
         </section>
       )}
 
-      {tab === "engine" && s && (
+      {tab === "engine" && s && edit && (
         <div className="col stagger" style={{ gap: 16 }}>
           <section className="glass panel col">
             <div className="row between wrap">

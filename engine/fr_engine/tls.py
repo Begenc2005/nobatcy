@@ -18,6 +18,8 @@ import os
 import secrets
 import socket
 import subprocess
+
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -175,9 +177,11 @@ class Tls:
     # ------------------------------------------------------ Windows trust store
     def trust(self) -> bool:
         """Add the authority to this computer's trusted roots (needs administrator rights)."""
-        r = subprocess.run(["certutil", "-addstore", "-f", "Root", str(self.ca_cert)], capture_output=True, text=True)
+        r = subprocess.run(["certutil", "-addstore", "-f", "Root", str(self.ca_cert)], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return r.returncode == 0
 
     def untrust(self) -> bool:
-        r = subprocess.run(["certutil", "-delstore", "Root", self.thumbprint()], capture_output=True, text=True)
+        r = subprocess.run(["certutil", "-delstore", "Root", self.thumbprint()], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return r.returncode == 0

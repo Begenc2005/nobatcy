@@ -37,7 +37,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.5.2", "site_mode": "market",
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.5.3", "site_mode": "market",
                                                    "license": "valid", "license_mode": "any"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
@@ -271,3 +271,27 @@ def test_stop_button(client):
         assert any(a["action"] == "system.shutdown" for a in c.get("/api/audit", headers=auth(tokens["superadmin"])).json())
     finally:
         client.core.request_exit = None
+
+
+def test_events_waiting_and_handled_filters(client):
+    from fr_engine.store import Event
+
+    t = setup(client)
+    with client.core.Session() as db:
+        db.add_all([Event(kind="recognized", rule="", camera_name="A"), Event(kind="alert", rule="watchlist", camera_name="A"),
+                    Event(kind="unknown", rule="", camera_name="A"), Event(kind="alert", rule="restricted", camera_name="A")])
+        db.commit()
+    ids = lambda q: [e["id"] for e in client.get(f"/api/events?{q}", headers=auth(t["viewer"])).json()]  # noqa: E731
+    assert ids("status=open") == [4, 3, 2]
+    assert ids("status=done") == []
+    assert client.post("/api/events/2/ack", headers=auth(t["admin"])).status_code == 200
+    assert ids("status=open") == [4, 3]
+    assert ids("status=done") == [2]
+    assert ids("status=open&kind=alert") == [4]
+    assert len(ids("")) == 4
+
+
+def test_recommended_settings(client):
+    t = setup(client)
+    d = client.get("/api/settings/defaults", headers=auth(t["viewer"])).json()
+    assert d["recognition"]["accept_similarity"] == 0.42 and d["detection"]["person_conf"] == 0.5

@@ -50,6 +50,8 @@ const PATHS: Record<string, ReactNode> = {
   out: <path d="M10 5H6a2 2 0 00-2 2v10a2 2 0 002 2h4M15 8l4 4-4 4M19 12H9" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />,
   chevron: <path d="M6 9l6 6 6-6" />,
+  refresh: <><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8" /><path d="M4 3v5h5" /><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16" /><path d="M20 21v-5h-5" /></>,
+  arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
 };
 export function Icon({ name, size = 20 }: { name: string; size?: number }) {
   return (
@@ -125,7 +127,7 @@ export function Select<T extends string | number>({ value, options, onChange, la
   useLayoutEffect(() => {
     if (!open) { setInline(false); return; }
     const menu = root.current?.querySelector<HTMLElement>(".menu");
-    const box = root.current?.closest<HTMLElement>(".modal");
+    const box = root.current?.closest<HTMLElement>(".modal-body");
     if (menu && box && menu.getBoundingClientRect().top + menu.scrollHeight > box.getBoundingClientRect().bottom - 8) setInline(true);
   }, [open]);
   useEffect(() => { if (inline) root.current?.querySelector<HTMLElement>(".menu")?.scrollIntoView({ block: "nearest" }); }, [inline]);
@@ -187,12 +189,12 @@ export function Modal({ title, onClose, children, wide, footer }: { title: strin
   return createPortal(
     <div className="scrim" ref={node} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal glass${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
-        <div className="row between">
+        <div className="row between modal-head">
           <h2 style={{ fontSize: 22 }}>{title}</h2>
           <button className="btn icon ghost" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
         </div>
-        {children}
-        {footer && <div className="row wrap" style={{ justifyContent: "flex-end" }}>{footer}</div>}
+        <div className="modal-body">{children}</div>
+        {footer && <div className="row wrap modal-foot">{footer}</div>}
       </div>
     </div>,
     document.body,

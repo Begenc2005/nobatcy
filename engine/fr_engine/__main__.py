@@ -162,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
             pass
         log = open(path, "a", buffering=1, encoding="utf-8")
         sys.stdout = sys.stderr = log
+        import faulthandler  # a crash inside native code (a GPU driver, ONNX Runtime) still leaves its trace here
+        faulthandler.enable(log)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     if args.cmd == "hardware":

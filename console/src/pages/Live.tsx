@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, imageUrl, socket, type Camera, type Ev, type Person, type Stats, type Track } from "../api";
+import { api, imageUrl, socket, type Camera, type Ev, type Person, type Stats, type Track, type Zone } from "../api";
 import { Icon, initials, SecureImg, timeOf, useApp } from "../ui";
 
 interface Meta { status: string; fps: number; tracks: Track[]; w: number; h: number }
@@ -64,8 +64,11 @@ function Stage({ camera }: { camera: Camera }) {
   );
 }
 
-function Thumb({ camera, active, onPick }: { camera: Camera; active: boolean; onPick: () => void }) {
+/** A camera in the list under the live view: a picture refreshed every few seconds; a click shows it above. */
+function CamTile({ camera, active, zone, onPick }: { camera: Camera; active: boolean; zone: string; onPick: () => void }) {
+  const { t } = useApp();
   const [url, setUrl] = useState("");
+  const online = camera.status === "online";
   useEffect(() => {
     let made = "";
     let alive = true;
@@ -75,19 +78,28 @@ function Thumb({ camera, active, onPick }: { camera: Camera; active: boolean; on
       made = u; setUrl(u);
     }).catch(() => undefined);
     load();
-    const timer = setInterval(load, 6000);
+    const timer = setInterval(load, 5000);
     return () => { alive = false; clearInterval(timer); if (made) URL.revokeObjectURL(made); };
   }, [camera.id]);
   return (
-    <button className="thumb" aria-pressed={active} onClick={onPick} style={url ? { backgroundImage: `url(${url})` } : undefined}>
-      <span className="tag"><span className={`dot ${camera.status === "online" ? "on" : "off"}`} />{camera.name}</span>
+    <button className="cam-tile" aria-pressed={active} onClick={onPick} title={camera.name}>
+      <span className="cam-pic" style={url ? { backgroundImage: `url(${url})` } : undefined}>
+        {!url && <Icon name="live" size={22} />}
+        {active && <span className="cam-showing">{t("live.showing")}</span>}
+      </span>
+      <span className="col" style={{ gap: 3, minWidth: 0, textAlign: "left" }}>
+        <b className="row ellipsis" style={{ gap: 7, fontSize: 14 }}><span className={`dot ${online ? "on" : "off"}`} />{camera.name}</b>
+        <span className="tiny mute ellipsis">{zone || t("live.no_zone")}</span>
+        <span className="tiny mono mute">{online ? `${camera.fps.toFixed(1)} fps · ${t("live.people_n", { n: camera.in_view })}` : t("live.offline")}</span>
+      </span>
     </button>
   );
 }
 
 export default function Live({ stats, events }: { stats: Stats | null; events: Ev[] }) {
-  const { t, lang, can, go } = useApp();
+  const { t, lang, go } = useApp();
   const [cameras, setCameras] = useState<Camera[] | null>(null);
+  const [zones, setZones] = useState<Zone[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [person, setPerson] = useState<Person | null>(null);
 
@@ -98,7 +110,8 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
       setSelected((s) => (s && on.some((x) => x.id === s) ? s : on[0]?.id ?? null));
     }).catch(() => setCameras([]));
     load();
-    const timer = setInterval(load, 8000);
+    api<Zone[]>("/api/zones").then(setZones).catch(() => undefined);
+    const timer = setInterval(load, 5000);
     return () => clearInterval(timer);
   }, []);
 
@@ -159,25 +172,23 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
       </div>
 
       <div className="bento stagger">
-        {cameras?.filter((c) => c.id !== selected).slice(0, 4).map((c) => (
-          <Thumb key={c.id} camera={c} active={false} onPick={() => setSelected(c.id)} />
-        ))}
-
-        {can("admin") && (
-          <section className="glass panel col" style={{ flex: "2 1 380px", minWidth: 0, gap: 16 }} aria-label={t("live.enroll_title")}>
-            <div className="col" style={{ gap: 2 }}>
-              <h2 style={{ fontSize: 17 }}>{t("live.enroll_title")}</h2>
-              <p className="small mute">{t("live.enroll_hint")}</p>
-            </div>
-            <div className="row wrap">
-              {(["webcam", "upload", "passport"] as const).map((how) => (
-                <button key={how} className="btn tall" onClick={() => go("people", { create: how })}>
-                  <Icon name={how} size={22} />{t(`live.${how}`)}
-                </button>
+        <section className="glass panel col" style={{ flex: "2 1 420px", minWidth: 0, gap: 14 }} aria-label={t("live.cameras")}>
+          <div className="row between wrap">
+            <h2 style={{ fontSize: 17 }}>{t("live.cameras")}</h2>
+            {cameras && cameras.length > 0 && (
+              <span className="chip plain">{t("live.cams_online", { n: cameras.filter((c) => c.status === "online").length, total: cameras.length })}</span>
+            )}
+          </div>
+          {cameras && cameras.length === 0 ? <p className="small mute">{t("live.no_cameras")}</p> : (
+            <div className="cam-list">
+              {cameras?.map((c) => (
+                <CamTile key={c.id} camera={c} active={c.id === selected} zone={zones.find((z) => z.id === c.zone_id)?.name ?? ""}
+                  onPick={() => setSelected(c.id)} />
               ))}
             </div>
-          </section>
-        )}
+          )}
+          <p className="tiny mute">{t("live.cams_hint")}</p>
+        </section>
 
         <section className="glass panel col" style={{ flex: "1 1 240px", minWidth: 0 }} aria-label={t("live.today")}>
           <h2 className="small mute" style={{ fontWeight: 600 }}>{t("live.today")}</h2>

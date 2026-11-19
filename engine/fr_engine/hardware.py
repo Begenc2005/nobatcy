@@ -6,6 +6,7 @@ execution provider change.
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import re
 import shutil
@@ -53,9 +54,13 @@ FACE_MODEL = "face/scrfd_10g.onnx"
 SPOOF_MODEL = "spoof/minifasnet_v2.onnx"
 
 
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW: no console window flashes up on Windows
+
+
 def _run(cmd: list[str], timeout: float = 6.0) -> str:
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout.strip()
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                              creationflags=NO_WINDOW).stdout.strip()
     except Exception:  # noqa: BLE001 - missing tool or timeout simply means "unknown"
         return ""
 
@@ -99,7 +104,7 @@ def detect() -> Hardware:
         if best[1]:
             hw.gpu_name, hw.gpu_vendor, hw.vram_mb = best[1], "nvidia", best[0]
     if not hw.gpu_name and platform.system() == "Windows":
-        out = _run(["powershell", "-NoProfile", "-Command",
+        out = _run(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
                     "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"], timeout=15)
         names = [n.strip() for n in out.splitlines() if n.strip()]
         if names:

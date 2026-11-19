@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isDesktop, parseAddress, quit } from "./desktop";
+import { isDesktop, localEngine, parseAddress, quit, startEngine } from "./desktop";
 import { api, ApiError, getServer, getToken, pref, setToken, socket, type Ev, type PassportRead, type Role, type Settings, type Stats, type User } from "./api";
 import { LANG_NAMES, LANGS, translate, type Lang } from "./i18n";
 import Accounts from "./pages/Accounts";
@@ -30,6 +30,12 @@ export default function App() {
   const [engineState, setEngineState] = useState<{ state: string; reembed: { running: boolean; done: number; total: number } } | null>(null);
   const [passport, setPassport] = useState<PassportRead | null>(null);
   const [lic, setLic] = useState<{ state: string; days_left: number | null; warn: boolean } | null>(null);
+  // The link to the engine: "lost" while it cannot be reached, "starting" while this computer's engine is being started again.
+  const [link, setLink] = useState<"ok" | "lost" | "starting">("ok");
+  const lostTimer = useRef(0);
+  const linkRef = useRef(link);
+  linkRef.current = link;
+  const lastStart = useRef(0);
   const settingsRef = useRef<Settings | null>(null);
   settingsRef.current = settings;
 
@@ -55,7 +61,24 @@ export default function App() {
     if (!user) return;
     reloadSettings();
     api<Ev[]>("/api/events?limit=30").then(setLastEvents).catch(() => undefined);
-    return socket("/api/ws/events", (m) => {
+    const onLink = (open: boolean) => {
+      clearTimeout(lostTimer.current);
+      if (open) {
+        if (linkRef.current !== "ok") toast(translate(lang, "link.back"));
+        setLink("ok");
+        return;
+      }
+      // A short drop is not worth a word; a longer one is, and this computer's own engine is started again.
+      lostTimer.current = window.setTimeout(async () => {
+        if (linkRef.current === "ok") setLink("lost");
+        if (!isDesktop() || !parseAddress(getServer())?.loopback || Date.now() - lastStart.current < 25000) return;
+        if (!(await localEngine())) return;
+        lastStart.current = Date.now();
+        setLink("starting");
+        startEngine().catch(() => setLink("lost"));
+      }, 2500);
+    };
+    const stop = socket("/api/ws/events", (m) => {
       const msg = JSON.parse(m.data as string);
       if (msg.type === "stats") {
         setStats(msg.stats);
@@ -75,7 +98,8 @@ export default function App() {
           if (settingsRef.current?.rules.alert_sound) beep();
         }
       }
-    });
+    }, onLink);
+    return () => { stop(); clearTimeout(lostTimer.current); };
   }, [user, lang, toast, reloadSettings]);
 
   const logout = useCallback(() => {
@@ -176,7 +200,16 @@ export default function App() {
         {power && (
           <PowerDialog t={t} role={user.role} onClose={() => setPower(false)} toast={toast} />
         )}
-        {engineState?.state === "loading" && (
+        {link !== "ok" && (
+          <div className="glass panel pop row" role="alert" style={{ padding: "14px 20px", gap: 14 }}>
+            <span className="spinner" style={{ color: "var(--signal)" }} />
+            <div className="col grow" style={{ gap: 2 }}>
+              <b className="small">{t(link === "starting" ? "link.starting" : "link.lost")}</b>
+              <span className="tiny mute">{t(link === "starting" ? "link.starting_hint" : "link.lost_hint")}</span>
+            </div>
+          </div>
+        )}
+        {link === "ok" && engineState?.state === "loading" && (
           <div className="glass panel pop row" role="status" style={{ padding: "14px 20px", gap: 14 }}>
             <span className="dot wait" />
             <div className="col grow" style={{ gap: 2 }}>

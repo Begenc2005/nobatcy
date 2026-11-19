@@ -630,11 +630,16 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
 
     # --------------------------------------------------------------- events
     @app.get("/api/events")
-    def events(kind: str = "", person_id: int | None = None, camera_id: int | None = None,
+    def events(kind: str = "", status: str = "", person_id: int | None = None, camera_id: int | None = None,
                before: int | None = None, limit: int = 100, user: User = Depends(viewer), db=Depends(db_dep)):
         stmt = select(Event)
         if kind:
             stmt = stmt.where(Event.kind == kind)
+        # "open": an alert or an unknown person nobody has dealt with yet; "done": one somebody marked as dealt with
+        if status == "open":
+            stmt = stmt.where(Event.kind != "recognized", Event.ack_by == "")
+        elif status == "done":
+            stmt = stmt.where(Event.ack_by != "")
         if person_id:
             stmt = stmt.where(Event.person_id == person_id)
         if camera_id:
@@ -668,6 +673,11 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     @app.get("/api/settings")
     def settings_get(user: User = Depends(viewer)):
         return core.settings.model_dump()
+
+    @app.get("/api/settings/defaults")
+    def settings_defaults(user: User = Depends(viewer)):
+        """The values the engine ships with: what the console offers as "recommended"."""
+        return Settings().model_dump()
 
     @app.put("/api/settings")
     def settings_put(body: Settings, user: User = Depends(admin), db=Depends(db_dep)):

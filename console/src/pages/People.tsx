@@ -52,6 +52,72 @@ function WebcamCapture({ onShot, onClose, doc }: { onShot: (b: Blob) => void; on
   );
 }
 
+const POSES = ["front", "left", "right", "up", "down"] as const;
+
+/** Webcam enrolment in a few poses: the same face slightly turned is recognised far more reliably later. */
+function GuidedCapture({ onShot, onClose }: { onShot: (b: Blob) => Promise<boolean>; onClose: (added: number) => void }) {
+  const { t, toast } = useApp();
+  const video = useRef<HTMLVideoElement>(null);
+  const [step, setStep] = useState(0);
+  const [added, setAdded] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const cb = useRef({ onClose, t, toast });
+  cb.current = { onClose, t, toast };
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let gone = false;
+    const fail = () => { cb.current.toast(cb.current.t("enr.cam_denied"), "alert"); cb.current.onClose(0); };
+    if (!navigator.mediaDevices?.getUserMedia) { fail(); return; }
+    navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } })
+      .then((x) => {
+        if (gone) { x.getTracks().forEach((y) => y.stop()); return; }
+        stream = x;
+        if (video.current) video.current.srcObject = x;
+      })
+      .catch(fail);
+    return () => { gone = true; stream?.getTracks().forEach((x) => x.stop()); };
+  }, []);
+  const next = (got: number) => { if (step + 1 >= POSES.length) onClose(got); else setStep(step + 1); };
+  const shoot = () => {
+    const v = video.current;
+    if (!v || !v.videoWidth || busy) return;
+    const c = document.createElement("canvas");
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext("2d")!.drawImage(v, 0, 0);
+    setBusy(true);
+    c.toBlob(async (b) => {
+      if (!b) return setBusy(false);
+      const ok = await onShot(b);
+      setBusy(false);
+      if (ok) { setAdded(added + 1); next(added + 1); }  // a refused photo keeps the same pose: take it again
+    }, "image/png");
+  };
+  const pose = POSES[step];
+  return (
+    <Modal title={t("guide.title")} onClose={() => onClose(added)} footer={<>
+      <span className="small mute grow">{t("guide.added", { n: added })}</span>
+      {step > 0 && <button className="btn" disabled={busy} onClick={() => next(added)}>{t("guide.skip")}</button>}
+      {added > 0 && <button className="btn" disabled={busy} onClick={() => onClose(added)}>{t("guide.finish")}</button>}
+      <button className="btn primary" disabled={busy} onClick={shoot}>{busy ? <span className="spinner" /> : <Icon name="webcam" />}{t("people.capture")}</button>
+    </>}>
+      <div className="guide-steps" aria-hidden="true">
+        {POSES.map((p, i) => <span key={p} className={i < step ? "done" : i === step ? "now" : ""} />)}
+      </div>
+      <div className="guide-cam">
+        <video ref={video} className="cam mirror" autoPlay playsInline muted />
+        <span className={`guide-oval ${pose}`} />
+      </div>
+      <div className="row" style={{ gap: 12 }}>
+        <span className={`guide-arrow ${pose}`}><Icon name={pose === "front" ? "scan" : "arrow"} size={22} /></span>
+        <div className="col" style={{ gap: 2 }}>
+          <b>{t(`guide.${pose}`)} <span className="mono tiny mute">{step + 1}/{POSES.length}</span></b>
+          <span className="small mute">{t("guide.hint")}</span>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function PersonModal({ id, start, read, zones, onClose, onChanged }: {
   id: number | null; start: string | null; read?: PassportRead | null; zones: Zone[]; onClose: () => void; onChanged: () => void;
 }) {
@@ -98,15 +164,24 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
   };
   const done = (which: number) => { toast(t("enr.added")); setDup(null); load(which).catch(() => undefined); onChanged(); };
 
-  const addPhoto = async (blob: Blob, source: string, force = false) => {
+  const addPhoto = async (blob: Blob, source: string, force = false, quiet = false): Promise<boolean> => {
     const which = pid ?? (await save());
-    if (!which) return toast(t("people.save_first"), "alert");
+    if (!which) { toast(t("people.save_first"), "alert"); return false; }
     const fd = new FormData();
     fd.append("file", blob, "face.png"); fd.append("source", source); fd.append("force", String(force));
     setBusy(true);
-    try { await api(`/api/persons/${which}/samples`, { method: "POST", body: fd }); done(which); }
-    catch (e) { fail(e, () => addPhoto(blob, source, true)); }
+    try {
+      await api(`/api/persons/${which}/samples`, { method: "POST", body: fd });
+      if (quiet) { setDup(null); load(which).catch(() => undefined); onChanged(); } else done(which);
+      return true;
+    } catch (e) { fail(e, () => { addPhoto(blob, source, true); }); return false; }
     finally { setBusy(false); }
+  };
+  /** Several photos chosen at once are added one after the other. */
+  const addFiles = async (files: File[]) => {
+    let n = 0;
+    for (const f of files) if (await addPhoto(f, "upload", false, files.length > 1)) n += 1;
+    if (files.length > 1) toast(t("guide.added", { n }));
   };
   const addFromCamera = async (cameraId: number, force = false) => {
     const which = pid ?? (await save());
@@ -265,13 +340,20 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
             {cams.map((c) => (
               <button key={c.id} className="btn" disabled={busy} onClick={() => addFromCamera(c.id)}><Icon name="live" />{c.name}</button>
             ))}
-            <input ref={file} type="file" accept="image/*" hidden
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) addPhoto(f, "upload"); e.target.value = ""; }} />
+            <input ref={file} type="file" accept="image/*" multiple hidden
+              onChange={(e) => { const f = Array.from(e.target.files ?? []); if (f.length) addFiles(f); e.target.value = ""; }} />
+          </div>
+        )}
+        {edit && samples.length < 3 && (
+          <div className="row tip" style={{ gap: 10 }}>
+            <Icon name="alert" size={18} />
+            <span className="small">{t("people.more_photos", { n: samples.length })}</span>
           </div>
         )}
       </div>
 
-      {webcam === "face" && <WebcamCapture onClose={() => setWebcam("")} onShot={(b) => { setWebcam(""); addPhoto(b, "webcam"); }} />}
+      {webcam === "face" && <GuidedCapture onShot={(b) => addPhoto(b, "webcam", false, true)}
+        onClose={(n) => { setWebcam(""); if (n) toast(t("guide.added", { n })); }} />}
       {webcam === "doc" && <WebcamCapture doc onClose={() => setWebcam("")} onShot={(b) => { setWebcam(""); scanPassport(b); }} />}
       {dup && (
         <Modal title={t("live.enroll_title")} onClose={() => setDup(null)}
