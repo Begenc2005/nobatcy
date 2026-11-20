@@ -52,7 +52,35 @@ const PATHS: Record<string, ReactNode> = {
   chevron: <path d="M6 9l6 6 6-6" />,
   refresh: <><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8" /><path d="M4 3v5h5" /><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16" /><path d="M20 21v-5h-5" /></>,
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
+  left: <path d="M15 6l-6 6 6 6" />,
+  right: <path d="M9 6l6 6-6 6" />,
+  clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
+  download: <><path d="M12 4v11M7 10.5l5 5 5-5" /><path d="M5 19.5h14" /></>,
+  edit: <><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z" /><path d="M13.5 6.5l4 4" /></>,
+  staff: <><circle cx="9" cy="8" r="3.2" /><path d="M3.5 19c.6-3.4 2.8-5.2 5.5-5.2s4.9 1.8 5.5 5.2" /><path d="M16 11.5l1.6 1.6 3.2-3.4" /></>,
 };
+/** The Nobatçy mark: a shield with an open eye on the console's teal tile, the same as the program's icon. */
+export function Logo({ size = 44 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 120 120" aria-hidden="true" style={{ flex: "none", display: "block" }}>
+      <defs>
+        <linearGradient id="nb-t" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stopColor="#1f8299" /><stop offset="1" stopColor="#093c48" /></linearGradient>
+        <linearGradient id="nb-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#d6a462" /><stop offset="1" stopColor="#b47c3c" /></linearGradient>
+        <linearGradient id="nb-l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#fff" stopOpacity="0.32" /><stop offset="0.5" stopColor="#fff" stopOpacity="0" /></linearGradient>
+      </defs>
+      <rect width="120" height="120" rx="32" fill="url(#nb-t)" />
+      <rect width="120" height="120" rx="32" fill="url(#nb-l)" />
+      <g transform="translate(20.4 20.4) scale(0.66)">
+        <path d="M60 7 L103 21 Q106 22 106 26 V57 C106 86 87 105 60 115 C33 105 14 86 14 57 V26 Q14 22 17 21 Z" fill="#fff" />
+        <path d="M27 61 Q60 30 93 61 Q60 92 27 61 Z" fill="#0e5566" />
+        <circle cx="60" cy="61" r="14" fill="url(#nb-g)" />
+        <circle cx="60" cy="61" r="5.5" fill="#093c48" />
+        <circle cx="64.5" cy="56.5" r="2.6" fill="#fff" opacity="0.9" />
+      </g>
+    </svg>
+  );
+}
+
 export function Icon({ name, size = 20 }: { name: string; size?: number }) {
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"

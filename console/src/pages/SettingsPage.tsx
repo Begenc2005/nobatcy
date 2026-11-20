@@ -105,7 +105,7 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
             {tls?.enabled && tls.fingerprint && (
               <div className="col" style={{ gap: 6 }}>
                 <span className="small mute" style={{ fontWeight: 500 }}>{t("set.tls")}</span>
-                <code className="mono tiny" style={{ wordBreak: "break-all", userSelect: "all" }}>{tls.fingerprint}</code>
+                <code className="mono tiny selectable" style={{ wordBreak: "break-all" }}>{tls.fingerprint}</code>
                 <span className="tiny mute">{t("set.tls_hint")}</span>
               </div>
             )}

@@ -13,12 +13,12 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text,
+                        UniqueConstraint,
                         create_engine, event, inspect, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 ROLES = ("superadmin", "admin", "viewer")
-CATEGORIES = ("guest", "staff", "vip", "visitor", "supplier", "watchlist")
-ZONE_KINDS = ("normal", "sales", "checkout", "exit", "guests", "vip", "staff")  # market kinds, then hotel kinds
+ZONE_KINDS = ("normal", "sales", "checkout", "exit", "guests", "vip", "staff", "vault")  # every kind of every site (rules.kinds_for)
 
 
 def utcnow() -> datetime:
@@ -82,9 +82,41 @@ class Person(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     allowed_zones: Mapped[list] = mapped_column(JSON, default=list)
     valid_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    shift_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # staff: the shift they are expected to work
     created_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     samples: Mapped[list["FaceSample"]] = relationship(back_populates="person", cascade="all, delete-orphan")
+
+
+class Shift(Base):
+    """A working shift staff are expected to keep, e.g. 08:00-17:00 Monday to Friday, or a night 20:00-08:00."""
+    __tablename__ = "shifts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    start: Mapped[str] = mapped_column(String(5), default="09:00")  # local time, HH:MM
+    end: Mapped[str] = mapped_column(String(5), default="18:00")    # earlier than start: the shift ends the next day
+    days: Mapped[str] = mapped_column(String(7), default="1111100")  # Monday..Sunday, 1 = a working day
+    grace_min: Mapped[int] = mapped_column(Integer, default=10)     # this late or early still counts as on time
+    break_min: Mapped[int] = mapped_column(Integer, default=60)     # unpaid break inside the shift
+
+
+class AttendanceDay(Base):
+    """One member of staff on one working day: first and last time a camera recognised them.
+
+    Kept apart from events (which are deleted after the retention period) so monthly reports
+    stay complete. A manager can correct a day by hand or mark it as leave.
+    """
+    __tablename__ = "attendance"
+    __table_args__ = (UniqueConstraint("person_id", "day"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    person_id: Mapped[int] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"), index=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)  # the working day, YYYY-MM-DD (a night shift belongs to the evening it began)
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # local time
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="")  # "" | leave | sick | holiday
+    manual: Mapped[bool] = mapped_column(Boolean, default=False)  # times typed in by a manager
+    note: Mapped[str] = mapped_column(String(200), default="")
+    edited_by: Mapped[str] = mapped_column(String(64), default="")
 
 
 class FaceSample(Base):

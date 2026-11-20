@@ -75,7 +75,13 @@ body {
     var(--bg);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
+  /* A program, not a page: its words are not selected by a stray drag and the pointer stays an arrow over them. */
+  cursor: default; user-select: none; -webkit-user-select: none;
 }
+input, textarea, [contenteditable="true"], .selectable, .selectable * { user-select: text; -webkit-user-select: text; }
+input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea { cursor: text; }
+.selectable { cursor: text; }
+img, a { -webkit-user-drag: none; }
 h1, h2, h3, p { margin: 0; }
 h1, h2, h3 { text-wrap: balance; letter-spacing: -0.015em; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -379,3 +385,6 @@ video.cam.mirror { transform: scaleX(-1); }
 .guide-steps span.done { background: var(--accent); }
 .guide-steps span.now { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 .tip { padding: 10px 14px; border-radius: 16px; color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); }
+
+/* ---- staff attendance ---- */
+.month-pick { padding: 4px; border-radius: 999px; gap: 4px; }

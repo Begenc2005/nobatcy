@@ -292,36 +292,41 @@ class CameraWorker:
         if d.state == UNKNOWN and not st.unknown_id:
             # The same unknown person gets one identity even if the tracker loses and finds them again.
             st.unknown_id = core.unknown_identity(self.id, st.best_vecs)
+        person = core.people.get(d.person_id) if d.person_id else None
+        if d.state == RECOGNIZED and person is not None:
+            core.attendance_seen(person)
+        found = rules.evaluate(core.settings.site_mode, d.state, person, self.zone, now - st.first_seen,
+                               utcnow(), core.settings.rules.alert_unknown_everywhere)
+        left = self._journey(t, st, person, now)
+        st.alerts = found + [r for r, until in st.flags.items() if until > now and r not in found]
+        fresh = [r for r in found if (r, d.person_id) not in st.alerted]
+        st.alerted.update((r, d.person_id) for r in fresh)
+        # One sighting is one event: the most serious rule it breaks, or else the plain "recognised" / "unknown".
+        top = rules.most_serious(fresh)
+        if top is not None:
+            who = d.person_id if d.person_id else (f"u{st.unknown_id}" if st.unknown_id else f"t{t.id}")
+            if core.cooldown_ok(("alert", top, who, self.id), rec.event_cooldown_seconds):
+                core.record_event("alert", self, t.id, d.person_id, d.score, rule=top, snapshot=st.snapshot)
         if d.state != ANALYZING and key != st.announced:
             st.announced = key
-            if d.state == RECOGNIZED:
+            if top is not None or left:
+                pass  # already written as an alert
+            elif d.state == RECOGNIZED:
                 if core.cooldown_ok(("rec", d.person_id, self.id), rec.event_cooldown_seconds):
                     core.record_event("recognized", self, t.id, d.person_id, d.score, snapshot=st.snapshot)
             elif core.cooldown_ok(("unknown", st.unknown_id, self.id), rec.event_cooldown_seconds):
                 core.record_event("unknown", self, t.id, None, d.score, snapshot=st.snapshot)
-        person = core.people.get(d.person_id) if d.person_id else None
-        found = rules.evaluate(core.settings.site_mode, d.state, person, self.zone, now - st.first_seen,
-                               utcnow(), core.settings.rules.alert_unknown_everywhere)
-        self._journey(t, st, person, now)
-        st.alerts = found + [r for r, until in st.flags.items() if until > now and r not in found]
-        for rule in found:
-            if (rule, d.person_id) in st.alerted:
-                continue
-            st.alerted.add((rule, d.person_id))
-            who = d.person_id if d.person_id else (f"u{st.unknown_id}" if st.unknown_id else f"t{t.id}")
-            if core.cooldown_ok(("alert", rule, who, self.id), rec.event_cooldown_seconds):
-                core.record_event("alert", self, t.id, d.person_id, d.score, rule=rule, snapshot=st.snapshot)
 
-    def _journey(self, t, st: TrackState, person, now: float) -> None:
+    def _journey(self, t, st: TrackState, person, now: float) -> bool:
         """Market: note where this visitor is, and alert when they leave without having been at a checkout."""
         core = self.core
         market, kind = core.settings.market, self.zone.kind
         if core.settings.site_mode != "market" or not market.exit_rule or kind == "normal" or now - st.journey_at < 1.0:
-            return
+            return False
         d = st.vote.decision
         if d.state == RECOGNIZED and person is not None:
-            if person.category == "staff":
-                return
+            if person.category in rules.WORKFORCE:
+                return False
             who = f"p{person.id}"
         else:
             # Someone passing an exit may be gone before the vote says "unknown". A few good frames that
@@ -332,13 +337,15 @@ class CameraWorker:
             if not st.unknown_id and st.best_vecs and settled:
                 st.unknown_id = core.unknown_identity(self.id, st.best_vecs)
             if not st.unknown_id:
-                return
+                return False
             who = f"u{st.unknown_id}"
         st.journey_at = now
         if core.visits.seen(who, kind, now, market.visit_minutes, core.has_checkout):
             st.flags[rules.EXIT_NO_CHECKOUT] = now + 15
             core.record_event("alert", self, t.id, d.person_id if d.state == RECOGNIZED else None, d.score,
                               rule=rules.EXIT_NO_CHECKOUT, snapshot=st.snapshot)
+            return True
+        return False
 
     def _gestures(self, frame: np.ndarray, tracks: list, now: float) -> None:
         """Market, sales floor: watch a few people per frame for a hand that reaches out and is then hidden."""
@@ -351,7 +358,7 @@ class CameraWorker:
             st.pose_at = now
             d = st.vote.decision
             p = core.people.get(d.person_id) if d.person_id else None
-            if p is not None and p.category == "staff":
+            if p is not None and p.category in rules.WORKFORCE:
                 continue
             bx = t.box
             if bx[3] - bx[1] < 80:  # too far away to see hands

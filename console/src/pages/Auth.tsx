@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { isDesktop, LOCAL, localEngine, parseAddress, portOpen, startEngine, trustLocalEngine, trustServer } from "../desktop";
+import { SITE_MODES, type SiteMode } from "../site";
 import { api, ApiError, getServer, setServer, setToken, type User } from "../api";
 import { LANG_NAMES, LANGS, type Lang } from "../i18n";
-import { Field, Icon, Seg, Select } from "../ui";
+import { Field, Icon, Logo, Seg, Select } from "../ui";
 import LicenseBox from "./License";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -14,7 +15,7 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
   const [hasLocal, setHasLocal] = useState(false);
   const started = useRef(false);
   useEffect(() => { localEngine().then(setHasLocal); }, []);
-  const [modes, setModes] = useState(["hotel", "market"]);
+  const [modes, setModes] = useState<string[]>(SITE_MODES);
   const [server, setServerInput] = useState(getServer());
   const [form, setForm] = useState({ username: "", password: "", password2: "", display_name: "", site_mode: "hotel" });
   const [error, setError] = useState("");
@@ -50,8 +51,8 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
         // works so the stored records can be looked at.
         const lic = b.license ?? "valid";
         if (lic !== "valid" && (lic !== "expired" || b.needs_setup)) return setState("license");
-        if (b.license_mode === "hotel" || b.license_mode === "market") {  // the licence decides the site type
-          setModes([b.license_mode]);
+        if (SITE_MODES.includes(b.license_mode as SiteMode)) {  // the licence decides the site type
+          setModes([b.license_mode as string]);
           setForm((f) => ({ ...f, site_mode: b.license_mode as string }));
         }
         setState(b.needs_setup ? "setup" : "login");
@@ -93,7 +94,7 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
     <div className="auth">
       <form className="panel glass pop" onSubmit={submit}>
         <div className="row between">
-          <div className="brand"><span className="brand-mark"><Icon name="scan" size={22} /></span>Face Recognition</div>
+          <div className="brand"><Logo size={44} />Nobatçy</div>
           <Select label={t("set.language")} value={lang} onChange={setLang}
             options={LANGS.map((l) => ({ value: l, label: LANG_NAMES[l] }))}
             pill={<><Icon name="globe" size={18} />{lang.toUpperCase()}</>} />

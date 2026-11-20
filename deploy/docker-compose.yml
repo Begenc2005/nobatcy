@@ -14,6 +14,7 @@ services:
       - ./data:/data
       - ./models:/models
       - /etc/machine-id:/etc/machine-id:ro   # the licence is tied to this computer
+      - /etc/localtime:/etc/localtime:ro     # local time: staff arrive and leave by the clock on the wall, not UTC
     # For NVIDIA, also uncomment:
     # deploy:
     #   resources:

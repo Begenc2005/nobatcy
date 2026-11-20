@@ -6,9 +6,20 @@ export interface Sample { id: number; quality: number; source: string; created_a
 export interface Person {
   id: number; full_name: string; category: string; watchlist: boolean; doc_number: string; nationality: string;
   birth_date: string; sex: string; room: string; notes: string; allowed_zones: number[]; valid_until: string | null;
-  created_at: string; samples?: Sample[]; sample_count?: number; face_sample_id?: number | null;
+  shift_id: number | null; created_at: string; samples?: Sample[]; sample_count?: number; face_sample_id?: number | null;
 }
 export interface Camera { id: number; name: string; url: string; enabled: boolean; enrollment: boolean; zone_id: number | null; status: string; fps: number; in_view: number }
+export interface Shift { id: number; name: string; start: string; end: string; days: string; grace_min: number; break_min: number }
+export interface AttTotals {
+  worked: number; expected: number; missing: number; overtime: number; late_days: number; late_min: number; early_days: number;
+  absent_days: number; leave_days: number; incomplete_days: number; present_days: number;
+}
+export interface AttPerson extends AttTotals { person_id: number; name: string; category: string; shift_id: number | null; shift: string }
+export interface AttDay {
+  day: string; weekday: number; scheduled: boolean; first: string; last: string; last_next_day: boolean; status: string; manual: boolean;
+  note: string; worked: number; expected: number; missing: number; overtime: number; late: number; early: number; absent: boolean;
+  incomplete: boolean; pending: boolean; before_start: boolean;
+}
 export interface Zone { id: number; name: string; restricted: boolean; dwell_limit_s: number; kind: string }
 export interface LicenseInfo {
   state: "valid" | "none" | "expired" | "wrong_machine" | "clock" | "invalid" | "wrong_mode" | "vm"; virtual?: boolean;
@@ -28,7 +39,7 @@ export interface Ev {
 export interface Track { id: number; box: [number, number, number, number]; state: "analyzing" | "recognized" | "unknown"; person_id: number | null; name: string; category: string; score: number; alerts: string[] }
 export interface Stats { in_view: number; recognized_today: number; unknown_today: number; alerts_today: number; enrolled: number; cameras_online: number; cameras_total: number }
 export interface Settings {
-  site_mode: "hotel" | "market"; profile: string;
+  site_mode: "hotel" | "market" | "bank"; profile: string;
   detection: { person_conf: number; track_low_conf: number; track_lost_seconds: number; face_conf: number };
   recognition: {
     quality_min: number; enroll_quality_min: number; min_good_frames: number; accept_similarity: number; margin: number;

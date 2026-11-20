@@ -1,5 +1,6 @@
 """API tests: the three ranks, accounts, people and settings. No model files needed."""
 import time
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,7 +38,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.5.3", "site_mode": "market",
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.6.0", "site_mode": "market",
                                                    "license": "valid", "license_mode": "any"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
@@ -57,7 +58,7 @@ def test_only_superadmin_sees_and_creates_accounts(client):
 
 def test_admin_manages_people_and_cameras_viewer_only_watches(client):
     t = setup(client)
-    person = {"full_name": "Elif Kaya", "category": "guest", "room": "207"}
+    person = {"full_name": "Elif Kaya", "category": "customer", "room": "207"}
     assert client.post("/api/persons", headers=auth(t["viewer"]), json=person).status_code == 403
     r = client.post("/api/persons", headers=auth(t["admin"]), json=person)
     assert r.status_code == 200
@@ -261,10 +262,12 @@ def test_stop_button(client):
     stopped = []
     client.core.request_exit = lambda: stopped.append(True)
     try:
-        assert c.post("/api/system/shutdown", headers=auth(tokens["viewer"])).status_code == 403
-        # The test client is not on this computer's loopback address: only the Super Admin may stop it from there.
-        assert c.post("/api/system/shutdown", headers=auth(tokens["admin"])).status_code == 403
-        r = c.post("/api/system/shutdown", headers=auth(tokens["superadmin"])).json()
+        assert c.post("/api/system/shutdown", json={"password": "password-123"}, headers=auth(tokens["viewer"])).status_code == 403
+        # Only the Super Admin, and only with the account's password typed again.
+        assert c.post("/api/system/shutdown", json={"password": "password-123"}, headers=auth(tokens["admin"])).status_code == 403
+        r = c.post("/api/system/shutdown", json={"password": "wrong-one"}, headers=auth(tokens["superadmin"]))
+        assert r.status_code == 422 and r.json()["detail"] == "wrong_password" and stopped == []
+        r = c.post("/api/system/shutdown", json={"password": "correct-horse"}, headers=auth(tokens["superadmin"])).json()
         assert r == {"ok": True, "stopping": True}
         time.sleep(0.8)
         assert stopped == [True]
@@ -295,3 +298,49 @@ def test_recommended_settings(client):
     t = setup(client)
     d = client.get("/api/settings/defaults", headers=auth(t["viewer"])).json()
     assert d["recognition"]["accept_similarity"] == 0.42 and d["detection"]["person_conf"] == 0.5
+
+
+def test_staff_attendance_shifts_report_and_corrections(client):
+    from fr_engine.store import AttendanceDay
+
+    t = setup(client)  # a market
+    a = auth(t["admin"])
+    assert client.post("/api/shifts", json={"name": "Day", "start": "8:00", "end": "17:00", "days": "1111100"}, headers=a).status_code == 422
+    shift = client.post("/api/shifts", json={"name": "Day", "start": "08:00", "end": "17:00", "days": "1111100",
+                                             "grace_min": 10, "break_min": 60}, headers=a).json()
+    assert client.post("/api/persons", json={"full_name": "G", "category": "guest"}, headers=a).status_code == 422  # no guests in a market
+    staff = client.post("/api/persons", json={"full_name": "Aýna", "category": "staff", "shift_id": shift["id"]}, headers=a).json()
+    shopper = client.post("/api/persons", json={"full_name": "Nur", "category": "customer", "shift_id": shift["id"]}, headers=a).json()
+    assert staff["shift_id"] == shift["id"] and shopper["shift_id"] is None  # only staff keep a shift
+    core = client.core
+    core.attendance_seen(core.people[staff["id"]])
+    core.attendance_seen(core.people[shopper["id"]])
+    with core.Session() as db:
+        rows = db.query(AttendanceDay).all()
+        assert [r.person_id for r in rows] == [staff["id"]]
+    month = datetime.now().strftime("%Y-%m")
+    assert client.get(f"/api/attendance?month={month}", headers=auth(t["viewer"])).status_code == 403
+    rep = client.get(f"/api/attendance?month={month}", headers=a).json()
+    assert [p["name"] for p in rep["people"]] == ["Aýna"] and rep["people"][0]["present_days"] == 1
+    day = f"{month}-01"
+    r = client.put(f"/api/attendance/{staff['id']}/{day}", json={"first": "08:05", "last": "16:30", "note": "doctor"}, headers=a)
+    assert r.status_code == 200
+    one = client.get(f"/api/attendance/{staff['id']}?month={month}", headers=a).json()
+    first_day = one["days"][0]
+    assert first_day["first"] == "08:05" and first_day["last"] == "16:30" and first_day["manual"]
+    assert client.put(f"/api/attendance/{staff['id']}/{day}", json={"status": "sick"}, headers=a).status_code == 200
+    assert client.get(f"/api/attendance/{staff['id']}?month={month}", headers=a).json()["days"][0]["status"] == "sick"
+    x = client.get(f"/api/attendance.xlsx?month={month}&lang=tr", headers=a)
+    assert x.status_code == 200 and x.content[:2] == b"PK"
+    assert client.delete(f"/api/shifts/{shift['id']}", headers=a).status_code == 200
+    assert client.get(f"/api/persons/{staff['id']}", headers=a).json()["shift_id"] is None
+
+
+def test_bank_site(client):
+    r = client.post("/api/setup", json={"username": "Owner", "password": "correct-horse", "site_mode": "bank"})
+    assert r.status_code == 200
+    h = auth(r.json()["token"])
+    assert client.post("/api/zones", json={"name": "Vault", "kind": "vault"}, headers=h).status_code == 200
+    assert client.post("/api/zones", json={"name": "Till", "kind": "checkout"}, headers=h).status_code == 422
+    assert client.post("/api/persons", json={"full_name": "Guard", "category": "security"}, headers=h).status_code == 200
+    assert client.post("/api/persons", json={"full_name": "Guest", "category": "guest"}, headers=h).status_code == 422

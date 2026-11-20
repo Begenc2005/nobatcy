@@ -9,7 +9,8 @@ import Events from "./pages/Events";
 import Live from "./pages/Live";
 import People from "./pages/People";
 import SettingsPage from "./pages/SettingsPage";
-import { AppCtx, beep, Icon, Seg, type Ctx, Modal } from "./ui";
+import Staff from "./pages/Staff";
+import { AppCtx, beep, Field, Icon, Logo, Seg, type Ctx, Modal } from "./ui";
 
 const RANK: Record<Role, number> = { viewer: 1, admin: 2, superadmin: 3 };
 type Toast = { id: number; text: string; kind: "info" | "alert" };
@@ -31,7 +32,8 @@ export default function App() {
   const [passport, setPassport] = useState<PassportRead | null>(null);
   const [lic, setLic] = useState<{ state: string; days_left: number | null; warn: boolean } | null>(null);
   // The link to the engine: "lost" while it cannot be reached, "starting" while this computer's engine is being started again.
-  const [link, setLink] = useState<"ok" | "lost" | "starting">("ok");
+  const [link, setLink] = useState<"ok" | "lost" | "starting" | "stopped">("ok");
+  const stoppedRef = useRef(false);  // stopped on purpose from the power menu: not started again behind the user's back
   const lostTimer = useRef(0);
   const linkRef = useRef(link);
   linkRef.current = link;
@@ -65,11 +67,13 @@ export default function App() {
       clearTimeout(lostTimer.current);
       if (open) {
         if (linkRef.current !== "ok") toast(translate(lang, "link.back"));
+        stoppedRef.current = false;
         setLink("ok");
         return;
       }
       // A short drop is not worth a word; a longer one is, and this computer's own engine is started again.
       lostTimer.current = window.setTimeout(async () => {
+        if (stoppedRef.current) return;
         if (linkRef.current === "ok") setLink("lost");
         if (!isDesktop() || !parseAddress(getServer())?.loopback || Date.now() - lastStart.current < 25000) return;
         if (!(await localEngine())) return;
@@ -146,14 +150,15 @@ export default function App() {
   if (!checked) return null;
   if (!user || !ctx) return <Auth lang={lang} setLang={setLangState} t={t} onUser={(u) => { setUser(u); setPage("live"); }} />;
 
-  const tabs = ["live", "people", "cameras", "events", ...(user.role === "superadmin" ? ["accounts"] : []), "settings"];
+  const tabs = ["live", "people", ...(RANK[user.role] >= RANK.admin ? ["staff"] : []), "cameras", "events",
+    ...(user.role === "superadmin" ? ["accounts"] : []), "settings"];
   const current = tabs.includes(page) ? page : "live";
 
   return (
     <AppCtx.Provider value={ctx}>
       <div className="app" onClick={() => menu && setMenu("")}>
         <header className="topbar glass">
-          <div className="brand"><span className="brand-mark"><Icon name="scan" size={22} /></span>Face Recognition</div>
+          <div className="brand"><Logo size={44} />Nobatçy</div>
           <Seg nav label="Main" value={current} onChange={(p) => ctx.go(p)}
             options={tabs.map((p) => ({ value: p, label: t(`nav.${p}`) }))} />
           <div className="row" style={{ gap: 8 }}>
@@ -174,7 +179,7 @@ export default function App() {
               onClick={() => setThemeState(theme === "dark" ? "light" : "dark")}>
               <Icon name={theme === "dark" ? "sun" : "moon"} />
             </button>
-            {(isDesktop() || RANK[user.role] >= RANK.admin) && (
+            {user.role === "superadmin" && (
               <button className="btn icon" aria-label={t("power.title")} title={t("power.title")} onClick={() => setPower(true)}>
                 <Icon name="power" />
               </button>
@@ -198,9 +203,24 @@ export default function App() {
         </header>
 
         {power && (
-          <PowerDialog t={t} role={user.role} onClose={() => setPower(false)} toast={toast} />
+          <PowerDialog t={t} onClose={() => setPower(false)} onStopped={() => { stoppedRef.current = true; setLink("stopped"); }} />
         )}
-        {link !== "ok" && (
+        {link === "stopped" && (
+          <div className="glass panel pop row wrap" role="alert" style={{ padding: "14px 20px", gap: 14 }}>
+            <Icon name="power" />
+            <div className="col grow" style={{ gap: 2 }}>
+              <b className="small">{t("link.stopped")}</b>
+              <span className="tiny mute">{t(isDesktop() && parseAddress(getServer())?.loopback ? "link.stopped_hint" : "link.stopped_remote")}</span>
+            </div>
+            {isDesktop() && parseAddress(getServer())?.loopback && (
+              <button className="btn primary" onClick={() => {
+                stoppedRef.current = false; lastStart.current = Date.now(); setLink("starting");
+                startEngine().catch(() => setLink("lost"));
+              }}><Icon name="power" size={18} />{t("link.start")}</button>
+            )}
+          </div>
+        )}
+        {link !== "ok" && link !== "stopped" && (
           <div className="glass panel pop row" role="alert" style={{ padding: "14px 20px", gap: 14 }}>
             <span className="spinner" style={{ color: "var(--signal)" }} />
             <div className="col grow" style={{ gap: 2 }}>
@@ -255,6 +275,7 @@ export default function App() {
           {current === "cameras" && <Cameras />}
           {current === "events" && <Events fresh={lastEvents[0]?.id ?? 0} />}
           {current === "accounts" && <Accounts />}
+          {current === "staff" && <Staff />}
           {current === "settings" && <SettingsPage theme={theme} setTheme={setThemeState} setLang={setLangState} onServerChange={logout} />}
         </main>
 
@@ -272,39 +293,62 @@ export default function App() {
 }
 
 /** Stop the engine (cameras released, nothing recognised) and close, or close the window only. */
-function PowerDialog({ t, role, onClose, toast }: { t: (k: string, v?: Record<string, string | number>) => string; role: Role; onClose: () => void; toast: (s: string, kind?: "info" | "alert") => void }) {
+/** The power menu, for the Super Admin only: stopping the engine stops the watching for everyone, so it asks for the password again. */
+function PowerDialog({ t, onClose, onStopped }: { t: (k: string, v?: Record<string, string | number>) => string; onClose: () => void;
+  onStopped: () => void }) {
   const [busy, setBusy] = useState(false);
-  const [stopped, setStopped] = useState(false);
+  const [ask, setAsk] = useState<"" | "quit" | "stay">("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
   const local = !!parseAddress(getServer())?.loopback;
-  const mayStop = role === "superadmin" || (RANK[role] >= RANK.admin && local);
   const stop = async () => {
-    setBusy(true);
+    setBusy(true); setError("");
     try {
-      await api("/api/system/shutdown", { method: "POST" });
-      if (isDesktop()) await quit(); else setStopped(true);
-    } catch (e) { toast(e instanceof ApiError && e.code === "forbidden" ? t("power.no_right") : t("err.network"), "alert"); }
-    finally { setBusy(false); }
+      await api("/api/system/shutdown", { method: "POST", json: { password } });
+      if (ask === "quit" && isDesktop()) { await quit(); return; }
+      onStopped(); onClose();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : "";
+      setError(t(code === "wrong_password" ? "err.wrong_password" : code === "forbidden" ? "power.no_right" : "err.network"));
+    } finally { setBusy(false); }
   };
+  if (ask) {
+    return (
+      <Modal title={t(ask === "quit" ? "power.stop" : "power.stop_stay")} onClose={onClose} footer={<>
+        <button className="btn" disabled={busy} onClick={() => { setAsk(""); setPassword(""); setError(""); }}>{t("cancel")}</button>
+        <button className="btn primary" disabled={busy || !password} onClick={stop}>
+          {busy && <span className="spinner" />}<Icon name="power" size={18} />{t("power.confirm")}
+        </button>
+      </>}>
+        <p className="small mute">{local ? "" : `${t("power.stop_server")} `}{t(ask === "quit" ? "power.stop_hint" : "power.stop_stay_hint")}</p>
+        <Field label={t("power.password")}>
+          <input className="input" type="password" autoFocus autoComplete="current-password" value={password}
+            onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && password) stop(); }} />
+        </Field>
+        {error && <p className="small" role="alert" style={{ color: "var(--signal)" }}>{error}</p>}
+      </Modal>
+    );
+  }
   return (
     <Modal title={t("power.title")} onClose={onClose}>
-      {stopped ? <p>{t("power.stopped")}</p> : (
-        <div className="col" style={{ gap: 14 }}>
-          {RANK[role] >= RANK.admin && (
-            <div className="col" style={{ gap: 6 }}>
-              <button className="btn primary" disabled={busy || !mayStop} onClick={stop}>
-                {busy && <span className="spinner" />}<Icon name="power" size={18} />{t("power.stop")}
-              </button>
-              <span className="tiny mute">{mayStop ? (local ? t("power.stop_hint") : `${t("power.stop_server")} ${t("power.stop_hint")}`) : t("power.no_right")}</span>
-            </div>
-          )}
-          {isDesktop() && (
-            <div className="col" style={{ gap: 6 }}>
-              <button className="btn" disabled={busy} onClick={() => quit()}>{t("power.close")}</button>
-              <span className="tiny mute">{t("power.close_hint")}</span>
-            </div>
-          )}
+      <div className="col" style={{ gap: 14 }}>
+        {isDesktop() && (
+          <div className="col" style={{ gap: 6 }}>
+            <button className="btn primary" onClick={() => setAsk("quit")}><Icon name="power" size={18} />{t("power.stop")}</button>
+            <span className="tiny mute">{t("power.stop_hint")}</span>
+          </div>
+        )}
+        <div className="col" style={{ gap: 6 }}>
+          <button className={isDesktop() ? "btn" : "btn primary"} onClick={() => setAsk("stay")}><Icon name="power" size={18} />{t("power.stop_stay")}</button>
+          <span className="tiny mute">{t("power.stop_stay_hint")}</span>
         </div>
-      )}
+        {isDesktop() && (
+          <div className="col" style={{ gap: 6 }}>
+            <button className="btn" onClick={() => quit()}>{t("power.close")}</button>
+            <span className="tiny mute">{t("power.close_hint")}</span>
+          </div>
+        )}
+      </div>
     </Modal>
   );
 }

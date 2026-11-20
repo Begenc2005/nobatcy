@@ -38,7 +38,7 @@ class Paths:
 
 
 Profile = Literal["auto", "cpu", "light", "balanced", "ultra"]
-SiteMode = Literal["hotel", "market"]
+SiteMode = Literal["hotel", "market", "bank"]
 
 
 class DetectionSettings(BaseModel):

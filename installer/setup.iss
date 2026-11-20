@@ -1,10 +1,10 @@
-; Face Recognition installer. One setup, three ways to install:
+; Nobatçy installer. One setup, three ways to install:
 ;   Single PC : engine + console on this computer
 ;   Server    : engine + console, stations on the network may connect
 ;   Station   : console only, connects to a server
 #define AppVersion GetEnv("FR_VERSION")
 #if AppVersion == ""
-  #define AppVersion "0.5.3"
+  #define AppVersion "0.6.0"
 #endif
 ; Build inputs (set by CI). FR_NVIDIA_DIR switches to the NVIDIA build: CUDA, cuDNN and TensorRT are added.
 #define EngineDir GetEnv("FR_ENGINE_DIR")
@@ -24,14 +24,15 @@
 
 [Setup]
 AppId={{8C1F4B0E-6A55-4E0B-9E0C-FA3E5C0D7A11}
-AppName=Face Recognition
+AppName=Nobatçy
 AppVersion={#AppVersion}
-AppPublisher=Face Recognition
-DefaultDirName={autopf}\Face Recognition
-DefaultGroupName=Face Recognition
+AppPublisher=Nobatçy
+DefaultDirName={autopf}\Nobatcy
+DefaultGroupName=Nobatçy
+UsePreviousGroup=no
 DisableProgramGroupPage=yes
 OutputDir={#OutDir}
-OutputBaseFilename=FaceRecognition-Setup{#Flavor}-{#AppVersion}
+OutputBaseFilename=Nobatcy-Setup{#Flavor}-{#AppVersion}
 SetupIconFile=..\console\src-tauri\icons\icon.ico
 UninstallDisplayIcon={app}\console\face-recognition-console.exe
 ArchitecturesAllowed=x64
@@ -144,8 +145,8 @@ Source: "service.ps1"; DestDir: "{app}"; Components: engine; Flags: ignoreversio
 Source: "trust-server.ps1"; DestDir: "{app}"; Components: console; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Face Recognition"; Filename: "{app}\console\face-recognition-console.exe"
-Name: "{autodesktop}\Face Recognition"; Filename: "{app}\console\face-recognition-console.exe"
+Name: "{group}\Nobatçy"; Filename: "{app}\console\face-recognition-console.exe"
+Name: "{autodesktop}\Nobatçy"; Filename: "{app}\console\face-recognition-console.exe"
 ; A station trusts its server's certificate once (HTTPS).
 Name: "{group}\{cm:TrustShortcut}"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-server.ps1"""; Comment: "{cm:TrustShortcut}"
 
@@ -153,6 +154,9 @@ Name: "{group}\{cm:TrustShortcut}"; Filename: "powershell.exe"; Parameters: "-No
 ; Files from an older version must not linger next to the new ones.
 Type: filesandordirs; Name: "{app}\engine\_internal"
 Type: filesandordirs; Name: "{app}\engine\nvidia"
+; Up to 0.5 the program was called "Face Recognition": its shortcuts give way to the Nobatçy ones.
+Type: files; Name: "{autodesktop}\Face Recognition.lnk"
+Type: filesandordirs; Name: "{autoprograms}\Face Recognition"
 
 [Run]
 #ifexist "vc_redist.x64.exe"
@@ -174,7 +178,7 @@ Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\FaceRecognition"" /
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-server.ps1"" -Server ""{code:ServerAddress}"" -Quiet"; StatusMsg: "{cm:Certificate}"; Flags: runhidden waituntilterminated; Check: HasServerAddress
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action install -Mode server -Exe ""{app}\engine\fr-engine.exe"""; StatusMsg: "{cm:Service}"; Flags: runhidden waituntilterminated; Components: engine\lan
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action install -Mode single -Exe ""{app}\engine\fr-engine.exe"""; StatusMsg: "{cm:Service}"; Flags: runhidden waituntilterminated; Components: engine and not engine\lan
-Filename: "{app}\console\face-recognition-console.exe"; Description: "{cm:LaunchProgram,Face Recognition}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\console\face-recognition-console.exe"; Description: "{cm:LaunchProgram,Nobatçy}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{app}\engine\fr-engine.exe"; Parameters: "tls-untrust"; Flags: runhidden waituntilterminated; RunOnceId: "UntrustEngine"; Components: engine

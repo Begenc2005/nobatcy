@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { catLabel } from "../site";
 import { api, imageUrl, socket, type Camera, type Ev, type Person, type Stats, type Track, type Zone } from "../api";
 import { Icon, initials, SecureImg, timeOf, useApp } from "../ui";
 
@@ -97,7 +98,7 @@ function CamTile({ camera, active, zone, onPick }: { camera: Camera; active: boo
 }
 
 export default function Live({ stats, events }: { stats: Stats | null; events: Ev[] }) {
-  const { t, lang, go } = useApp();
+  const { t, lang, go, settings } = useApp();
   const [cameras, setCameras] = useState<Camera[] | null>(null);
   const [zones, setZones] = useState<Zone[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -143,7 +144,7 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
                   path={person?.samples?.[0] ? `/api/samples/${person.samples[0].id}/image` : null} fallback={initials(last.person_name)} />
                 <div className="col grow" style={{ gap: 4 }}>
                   <h1 style={{ fontSize: 26 }}>{last.person_name}</h1>
-                  <span className="small mute">{t(`cat.${last.category || person?.category || "guest"}`)}{person?.room ? ` · ${t("people.room")} ${person.room}` : ""}</span>
+                  <span className="small mute">{catLabel(t, settings?.site_mode, last.category || person?.category || "")}{person?.room ? ` · ${t("people.room")} ${person.room}` : ""}</span>
                 </div>
               </div>
               <div className="col" style={{ gap: 8 }}>

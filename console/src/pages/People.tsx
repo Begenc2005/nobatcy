@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Camera, type PassportRead, type Person, type Sample, type Zone } from "../api";
+import { api, ApiError, type Camera, type PassportRead, type Person, type Sample, type Shift, type Zone } from "../api";
+import { CATEGORIES, catLabel, siteOf, WORKFORCE } from "../site";
 import { errorText, Field, Icon, initials, Modal, SecureImg, Seg, Select, Switch, useApp } from "../ui";
 
-const CATS = ["guest", "staff", "vip", "visitor", "supplier", "watchlist"];
-const blank = (): Partial<Person> => ({ full_name: "", category: "guest", watchlist: false, doc_number: "", nationality: "",
-  birth_date: "", sex: "", room: "", notes: "", allowed_zones: [], valid_until: null });
+const blank = (mode?: string): Partial<Person> => ({ full_name: "", category: CATEGORIES[siteOf(mode)][0], watchlist: false,
+  doc_number: "", nationality: "", birth_date: "", sex: "", room: "", notes: "", allowed_zones: [], valid_until: null, shift_id: null });
 
 /** The engine keeps times in UTC; the date-time field shows and edits local time. */
 function localInput(value: string | null | undefined): string {
@@ -123,7 +123,10 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
 }) {
   const { t, can, toast, settings } = useApp();
   const edit = can("admin");
-  const [p, setP] = useState<Partial<Person>>(blank());
+  const mode = siteOf(settings?.site_mode);
+  const [p, setP] = useState<Partial<Person>>(() => blank(settings?.site_mode));
+  const [shifts, setShifts] = useState<Shift[]>([]);
+  useEffect(() => { api<Shift[]>("/api/shifts").then(setShifts).catch(() => undefined); }, []);
   const [pid, setPid] = useState<number | null>(id);
   const [samples, setSamples] = useState<Sample[]>([]);
   const [cams, setCams] = useState<Camera[]>([]);
@@ -148,7 +151,7 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
     if (!p.full_name?.trim()) return null;
     setBusy(true);
     try {
-      const body = { ...blank(), ...p, valid_until: p.valid_until ? new Date(p.valid_until).toISOString() : null };
+      const body = { ...blank(settings?.site_mode), ...p, valid_until: p.valid_until ? new Date(p.valid_until).toISOString() : null };
       const res = await api<Person>(pid ? `/api/persons/${pid}` : "/api/persons", { method: pid ? "PATCH" : "POST", json: body });
       setPid(res.id); setP(res); onChanged();
       toast(t("set.saved"));
@@ -253,9 +256,10 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
     catch (e) { toast(errorText(e, t), "alert"); }
   };
   const set = (k: keyof Person) => (e: { target: { value: string } }) => setP({ ...p, [k]: e.target.value });
-  // Zones with an entry rule; a person can be let into single ones here.
-  const hotel = settings?.site_mode !== "market";
-  const restricted = zones.filter((z) => z.restricted || (hotel && ["guests", "vip", "staff"].includes(z.kind)));
+  // Zones with an entry rule; a person can be let into single ones here (a bank vault admits nobody else).
+  const ruled: Record<string, string[]> = { hotel: ["guests", "vip", "staff"], bank: ["vip", "staff", "vault"], market: [] };
+  const restricted = zones.filter((z) => z.restricted || ruled[mode].includes(z.kind));
+  const cats = CATEGORIES[mode].includes(p.category ?? "") || !p.category ? CATEGORIES[mode] : [...CATEGORIES[mode], p.category];
 
   return (
     <Modal wide title={pid ? p.full_name || t("people.edit") : t("people.add")} onClose={onClose}
@@ -287,9 +291,16 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
         <div className="form-grid">
           <Field label={t("people.full_name")}><input className="input" value={p.full_name ?? ""} onChange={set("full_name")} /></Field>
           <Field plain label={t("people.category")}>
-            <Select label={t("people.category")} value={p.category ?? "guest"} disabled={!edit} onChange={(v) => setP({ ...p, category: v })}
-              options={CATS.map((c) => ({ value: c, label: t(`cat.${c}`) }))} />
+            <Select label={t("people.category")} value={p.category ?? cats[0]} disabled={!edit} onChange={(v) => setP({ ...p, category: v })}
+              options={cats.map((c) => ({ value: c, label: catLabel(t, mode, c) }))} />
           </Field>
+          {WORKFORCE.includes(p.category ?? "") && (
+            <Field plain label={t("att.shift")} hint={shifts.length ? t("att.shift_hint") : t("att.no_shifts")}>
+              <Select label={t("att.shift")} value={String(p.shift_id ?? "")} disabled={!edit}
+                onChange={(v) => setP({ ...p, shift_id: v ? Number(v) : null })}
+                options={[{ value: "", label: t("att.no_shift") }, ...shifts.map((x) => ({ value: String(x.id), label: `${x.name} · ${x.start}–${x.end}` }))]} />
+            </Field>
+          )}
           <Field label={t("people.doc_number")}><input className="input mono" value={p.doc_number ?? ""} onChange={set("doc_number")} /></Field>
           <Field label={t("people.nationality")}><input className="input" value={p.nationality ?? ""} onChange={set("nationality")} /></Field>
           <Field label={t("people.birth_date")}><input className="input" type="date" value={p.birth_date ?? ""} onChange={set("birth_date")} /></Field>
@@ -297,7 +308,7 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
             <Select label={t("people.sex")} value={p.sex ?? ""} disabled={!edit} onChange={(v) => setP({ ...p, sex: v })}
               options={[{ value: "", label: "–" }, { value: "M", label: "M" }, { value: "F", label: "F" }]} />
           </Field>
-          <Field label={t("people.room")}><input className="input" value={p.room ?? ""} onChange={set("room")} /></Field>
+          {mode === "hotel" && <Field label={t("people.room")}><input className="input" value={p.room ?? ""} onChange={set("room")} /></Field>}
           <Field label={t("people.valid_until")}>
             <input className="input" type="datetime-local" value={localInput(p.valid_until)} onChange={(e) => setP({ ...p, valid_until: e.target.value || null })} />
           </Field>
@@ -366,7 +377,8 @@ function PersonModal({ id, start, read, zones, onClose, onChanged }: {
 }
 
 export default function People({ arg }: { arg: unknown }) {
-  const { t, can } = useApp();
+  const { t, can, settings } = useApp();
+  const mode = siteOf(settings?.site_mode);
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("");
   const [list, setList] = useState<Person[] | null>(null);
@@ -408,7 +420,7 @@ export default function People({ arg }: { arg: unknown }) {
         </div>
       </div>
       <Seg value={cat} onChange={setCat} label={t("people.category")}
-        options={[{ value: "", label: t("people.all") }, ...CATS.map((c) => ({ value: c, label: t(`cat.${c}`) }))]} />
+        options={[{ value: "", label: t("people.all") }, ...CATEGORIES[mode].map((c) => ({ value: c, label: catLabel(t, mode, c) }))]} />
       {list && list.length === 0 && <div className="glass panel empty">{t("people.empty")}</div>}
       <div className="grid stagger">
         {list?.map((p) => (
@@ -417,7 +429,7 @@ export default function People({ arg }: { arg: unknown }) {
             <span className="col grow" style={{ gap: 5 }}>
               <b className="ellipsis">{p.full_name}</b>
               <span className="row wrap" style={{ gap: 6 }}>
-                <span className={`chip ${p.category === "watchlist" || p.watchlist ? "red" : ""}`}>{t(`cat.${p.watchlist ? "watchlist" : p.category}`)}</span>
+                <span className={`chip ${p.category === "watchlist" || p.watchlist ? "red" : ""}`}>{catLabel(t, mode, p.watchlist ? "watchlist" : p.category)}</span>
                 {p.room && <span className="chip plain">{p.room}</span>}
                 {!p.sample_count && <span className="chip warn"><Icon name="alert" size={13} />0</span>}
               </span>

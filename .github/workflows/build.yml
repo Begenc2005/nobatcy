@@ -250,7 +250,7 @@ jobs:
             }
             return $false
           }
-          $app = "$env:ProgramFiles\Face Recognition"
+          $app = "$env:ProgramFiles\Nobatcy"
           $single = Wait-Engine
           $run = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run").FaceRecognitionEngine
           $models = Test-Path "$env:ProgramData\FaceRecognition\models\rec\lvface_s_int8.onnx"
@@ -329,13 +329,13 @@ jobs:
         with:
           tag_name: v${{ env.FR_VERSION }}
           target_commitish: ${{ github.sha }}
-          name: Face Recognition ${{ env.FR_VERSION }}
+          name: Nobatçy ${{ env.FR_VERSION }}
           files: dist-installer/*.exe
           body: |
             Two Windows setups, each with three install types (Single PC, Server, Station):
 
-            - `FaceRecognition-Setup-${{ env.FR_VERSION }}.exe`: any PC. Uses DirectML on AMD, Intel and NVIDIA cards, or the CPU.
-            - `FaceRecognition-Setup-NVIDIA-${{ env.FR_VERSION }}.exe` plus its `.bin` parts: NVIDIA cards, with TensorRT FP16.
+            - `Nobatcy-Setup-${{ env.FR_VERSION }}.exe`: any PC. Uses DirectML on AMD, Intel and NVIDIA cards, or the CPU.
+            - `Nobatcy-Setup-NVIDIA-${{ env.FR_VERSION }}.exe` plus its `.bin` parts: NVIDIA cards, with TensorRT FP16.
               Download the `.exe` and every `.bin` into the same folder.
 
             The program needs a licence for each computer the engine runs on (docs/LICENSING.md) and talks HTTPS.
@@ -456,7 +456,7 @@ jobs:
           $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=single", "/LOG=$PWD\install.log" -PassThru
           if (-not $p.WaitForExit(1200000)) { Get-Content install.log -Tail 60; Write-Host "setup did not finish"; exit 1 }
           Write-Host "setup exit code $($p.ExitCode)"
-          $app = "$env:ProgramFiles\Face Recognition"
+          $app = "$env:ProgramFiles\Nobatcy"
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep 2
@@ -471,7 +471,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.FR_VERSION }}
-          name: Face Recognition ${{ env.FR_VERSION }}
+          name: Nobatçy ${{ env.FR_VERSION }}
           files: |
             C:/frbuild/out/*.exe
             C:/frbuild/out/*.bin
@@ -535,7 +535,7 @@ jobs:
           make_latest: false
           files: dist-vendor/FaceRecognition-LicenceStudio.exe
           body: |
-            **Licence Studio** makes licences for Face Recognition. It needs your private key file (`license_private.pem`),
+            **Licence Studio** makes licences for Nobatçy. It needs your private key file (`license_private.pem`),
             which is never stored here; the app keeps it encrypted with your PIN.
 
             - `FaceRecognition-LicenceStudio.exe` - Windows 10 / 11, no installation.

@@ -5,7 +5,7 @@ import asyncio
 import hashlib
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import cv2
@@ -20,8 +20,8 @@ from sqlalchemy import delete, func, or_, select
 from . import __version__, mrz, rules
 from .config import Settings
 from .core import Core, EnrollError, event_dict
-from .store import (CATEGORIES, ROLES, ZONE_KINDS, Audit, Camera, Event, FaceSample, Person, Session, User, Zone,
-                    hash_password, new_session, user_for_token, verify_password)
+from .store import (ROLES, ZONE_KINDS, AttendanceDay, Audit, Camera, Event, FaceSample, Person, Session, Shift, User, Zone,
+                    hash_password, new_session, user_for_token, utcnow, verify_password)
 
 RANK = {"viewer": 1, "admin": 2, "superadmin": 3}
 
@@ -54,7 +54,7 @@ class UserPatch(BaseModel):
 
 class PersonIn(BaseModel):
     full_name: str = Field(min_length=1, max_length=160)
-    category: str = "guest"
+    category: str = ""  # empty: the site's first kind of person (a guest, a customer)
     watchlist: bool = False
     doc_number: str = ""
     nationality: str = ""
@@ -64,6 +64,7 @@ class PersonIn(BaseModel):
     notes: str = ""
     allowed_zones: list[int] = []
     valid_until: datetime | None = None
+    shift_id: int | None = None
 
     @field_validator("valid_until")
     @classmethod
@@ -102,7 +103,7 @@ class PasswordIn(BaseModel):
 
 
 def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
-    app = FastAPI(title="Face Recognition Engine", version=__version__, docs_url=None, redoc_url=None)
+    app = FastAPI(title="Nobatçy engine", version=__version__, docs_url=None, redoc_url=None)
     # Consoles run from another origin (desktop app, other PCs); auth is a bearer token, not a cookie.
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     fails: dict[str, list[float]] = {}
@@ -141,7 +142,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
              "doc_number": p.doc_number, "nationality": p.nationality, "birth_date": p.birth_date,
              "sex": p.sex, "room": p.room, "notes": p.notes, "allowed_zones": p.allowed_zones or [],
              "valid_until": p.valid_until.isoformat() + "Z" if p.valid_until else None,
-             "created_at": p.created_at.isoformat() + "Z"}
+             "shift_id": p.shift_id, "created_at": p.created_at.isoformat() + "Z"}
         if samples:
             d["samples"] = [{"id": s.id, "quality": round(s.quality, 3), "source": s.source,
                              "created_at": s.created_at.isoformat() + "Z"} for s in p.samples]
@@ -245,7 +246,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         """First run only: create the super admin account."""
         if db.scalar(select(func.count()).select_from(User)):
             raise HTTPException(409, "already_set_up")
-        if body.site_mode not in ("hotel", "market"):
+        if body.site_mode not in rules.SITE_MODES:
             raise HTTPException(422, "bad_site_mode")
         if core.license.status()["mode"] not in ("any", body.site_mode):
             raise HTTPException(422, "license_wrong_mode")
@@ -292,16 +293,18 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         return user_out(user)
 
     @app.post("/api/system/shutdown")
-    def system_shutdown(request: Request, user: User = Depends(admin), db=Depends(db_dep)):
+    def system_shutdown(body: dict, request: Request, user: User = Depends(superadmin), db=Depends(db_dep)):
         """Stop the engine: cameras are released and nothing runs until it is started again.
 
-        An admin may do it from the engine's own computer; from elsewhere on the network (a station
-        stopping the server for everyone) only the Super Admin may.
+        Only the Super Admin may, and only after typing the account's password again: stopping
+        the engine stops the watching for everyone, so a console left signed in is not enough.
         """
+        if not verify_password(str(body.get("password", ""))[:200], user.pw_hash):
+            audit(db, user, "system.shutdown_refused", "wrong password")
+            db.commit()
+            raise HTTPException(422, "wrong_password")
         client = request.client.host if request.client else ""
         local = client in ("127.0.0.1", "::1", "localhost")
-        if user.role != "superadmin" and not local:
-            raise HTTPException(403, "forbidden")
         audit(db, user, "system.shutdown", "this computer" if local else client)
         db.commit()
         stop = getattr(core, "request_exit", None)
@@ -310,6 +313,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
 
             threading.Timer(0.4, stop).start()  # answer first, then stop
         return {"ok": True, "stopping": stop is not None}
+
     @app.post("/api/me/password")
     def my_password(body: PasswordIn, authorization: str = Header(default=""), user: User = Depends(viewer),
                     db=Depends(db_dep)):
@@ -408,10 +412,20 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         return {"total": total, "items": [{**person_out(p), "sample_count": counts.get(p.id, 0),
                                            "face_sample_id": first.get(p.id)} for p in rows]}
 
+    def check_person(body: PersonIn, db, current: str | None = None) -> None:
+        # Each kind of site keeps its own kinds of people; one already stored under another kind may keep it.
+        if not body.category:
+            body.category = rules.categories_for(core.settings.site_mode)[0]
+        if body.category not in rules.categories_for(core.settings.site_mode) and body.category != current:
+            raise HTTPException(422, "bad_category")
+        if body.shift_id is not None and db.get(Shift, body.shift_id) is None:
+            raise HTTPException(422, "bad_shift")
+        if body.category not in rules.WORKFORCE:
+            body.shift_id = None
+
     @app.post("/api/persons")
     def person_create(body: PersonIn, user: User = Depends(admin), db=Depends(db_dep)):
-        if body.category not in CATEGORIES:
-            raise HTTPException(422, "bad_category")
+        check_person(body, db)
         p = Person(**body.model_dump(), created_by=user.id)
         db.add(p)
         audit(db, user, "person.create", body.full_name)
@@ -431,8 +445,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         p = db.get(Person, pid)
         if p is None:
             raise HTTPException(404, "not_found")
-        if body.category not in CATEGORIES:
-            raise HTTPException(422, "bad_category")
+        check_person(body, db, p.category)
         for k, v in body.model_dump().items():
             setattr(p, k, v)
         audit(db, user, "person.update", p.full_name)
@@ -662,6 +675,7 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         if e is None:
             raise HTTPException(404, "not_found")
         e.ack_by = user.username
+        audit(db, user, "event.ack", f"#{e.id} {e.rule or e.kind} {e.person_name}".strip())
         db.commit()
         return event_dict(e)
 
@@ -670,6 +684,159 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
         return core.stats()
 
     # ------------------------------------------------------ settings, engine
+    # ------------------------------------------------------------ attendance
+    from . import attendance as att
+
+    def shift_out(x: Shift) -> dict:
+        return {"id": x.id, "name": x.name, "start": x.start, "end": x.end, "days": x.days,
+                "grace_min": x.grace_min, "break_min": x.break_min}
+
+    def shift_in(body: dict, x: Shift) -> Shift:
+        name = str(body.get("name", "")).strip()[:60]
+        start, end, days = str(body.get("start", "")), str(body.get("end", "")), str(body.get("days", ""))
+        if not name or not att.valid_hhmm(start) or not att.valid_hhmm(end) or len(days) != 7 or set(days) - {"0", "1"}:
+            raise HTTPException(422, "bad_shift")
+        x.name, x.start, x.end, x.days = name, start, end, days
+        x.grace_min = max(0, min(240, int(body.get("grace_min", 10) or 0)))
+        x.break_min = max(0, min(int(att.ShiftInfo(0, "", start, end).length_min) - 1, int(body.get("break_min", 0) or 0)))
+        return x
+
+    @app.get("/api/shifts")
+    def shifts(user: User = Depends(viewer), db=Depends(db_dep)):
+        return [shift_out(x) for x in db.scalars(select(Shift).order_by(Shift.start, Shift.name))]
+
+    @app.post("/api/shifts")
+    def shift_create(body: dict, user: User = Depends(admin), db=Depends(db_dep)):
+        x = shift_in(body, Shift())
+        db.add(x)
+        audit(db, user, "shift.create", f"{x.name} {x.start}-{x.end}")
+        db.commit()
+        core.refresh_caches()
+        return shift_out(x)
+
+    @app.put("/api/shifts/{sid}")
+    def shift_update(sid: int, body: dict, user: User = Depends(admin), db=Depends(db_dep)):
+        x = db.get(Shift, sid)
+        if x is None:
+            raise HTTPException(404, "not_found")
+        shift_in(body, x)
+        audit(db, user, "shift.update", f"{x.name} {x.start}-{x.end}")
+        db.commit()
+        core.refresh_caches()
+        return shift_out(x)
+
+    @app.delete("/api/shifts/{sid}")
+    def shift_delete(sid: int, user: User = Depends(admin), db=Depends(db_dep)):
+        x = db.get(Shift, sid)
+        if x is None:
+            raise HTTPException(404, "not_found")
+        for p in db.scalars(select(Person).where(Person.shift_id == sid)):
+            p.shift_id = None
+        audit(db, user, "shift.delete", x.name)
+        db.delete(x)
+        db.commit()
+        core.refresh_caches()
+        return {"ok": True}
+
+    def month_of(month: str) -> str:
+        if not month:
+            return datetime.now().strftime("%Y-%m")
+        try:
+            y, m = (int(v) for v in month.split("-"))
+            if not (2000 <= y <= 2100 and 1 <= m <= 12):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, "bad_month") from None
+        return f"{y:04d}-{m:02d}"
+
+    def workforce_month(db, month: str, pid: int | None = None) -> list[tuple[Person, att.ShiftInfo | None, att.Summary]]:
+        stmt = select(Person).where(Person.category.in_(rules.WORKFORCE)).order_by(Person.full_name)
+        if pid is not None:
+            stmt = select(Person).where(Person.id == pid)
+        people = db.scalars(stmt).all()
+        rows = db.scalars(select(AttendanceDay).where(AttendanceDay.day.like(f"{month}-%"),
+                                                      AttendanceDay.person_id.in_([p.id for p in people]))).all()
+        by: dict[int, dict[str, AttendanceDay]] = {}
+        for r in rows:
+            by.setdefault(r.person_id, {})[r.day] = r
+        now = datetime.now()
+        offset = datetime.now() - utcnow()  # persons' created_at is stored in UTC
+        out = []
+        for p in people:
+            shift = core.shifts.get(p.shift_id) if p.shift_id else None
+            since = (p.created_at + offset).date() if p.created_at else None
+            out.append((p, shift, att.summarize(month, shift, by.get(p.id, {}), now, since)))
+        return out
+
+    @app.get("/api/attendance")
+    def attendance_month(month: str = "", user: User = Depends(admin), db=Depends(db_dep)):
+        month = month_of(month)
+        return {"month": month, "people": [
+            {"person_id": p.id, "name": p.full_name, "category": p.category, "shift_id": p.shift_id,
+             "shift": shift.name if shift else "", **s.totals()} for p, shift, s in workforce_month(db, month)]}
+
+    @app.get("/api/attendance/{pid}")
+    def attendance_person(pid: int, month: str = "", user: User = Depends(admin), db=Depends(db_dep)):
+        month = month_of(month)
+        found = workforce_month(db, month, pid)
+        if not found:
+            raise HTTPException(404, "not_found")
+        p, shift, s = found[0]
+        return {"month": month, "person_id": p.id, "name": p.full_name, "shift": shift_out_info(shift),
+                "totals": s.totals(), "days": [vars(r) for r in s.days]}
+
+    def shift_out_info(shift: att.ShiftInfo | None) -> dict | None:
+        return None if shift is None else {"id": shift.id, "name": shift.name, "start": shift.start, "end": shift.end,
+                                           "days": shift.days, "grace_min": shift.grace_min, "break_min": shift.break_min}
+
+    @app.put("/api/attendance/{pid}/{day}")
+    def attendance_edit(pid: int, day: str, body: dict, user: User = Depends(admin), db=Depends(db_dep)):
+        """Correct one working day by hand: arrival and leaving times, or leave / sick / holiday."""
+        p = db.get(Person, pid)
+        if p is None:
+            raise HTTPException(404, "not_found")
+        try:
+            d = datetime.strptime(day, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(422, "bad_day") from None
+        row = db.scalar(select(AttendanceDay).where(AttendanceDay.person_id == pid, AttendanceDay.day == day))
+        if body.get("reset"):
+            if row is not None:
+                db.delete(row)
+            audit(db, user, "attendance.reset", f"{p.full_name} {day}")
+            db.commit()
+            return {"ok": True}
+        first, last = str(body.get("first", "") or ""), str(body.get("last", "") or "")
+        status = str(body.get("status", "") or "")
+        if (first and not att.valid_hhmm(first)) or (last and not att.valid_hhmm(last)) or (last and not first) \
+                or status not in ("",) + att.LEAVE_STATUSES:
+            raise HTTPException(422, "bad_time")
+        shift = core.shifts.get(p.shift_id) if p.shift_id else None
+        def at(hhmm: str) -> datetime:
+            t = d.replace(hour=int(hhmm[:2]), minute=int(hhmm[3:]))
+            # A time before the working day began belongs to the next calendar day (a night shift).
+            return t if att.minutes(hhmm) >= att.day_start_min(shift) or att.day_start_min(shift) == 0 else t + timedelta(days=1)
+        f = at(first) if first else None
+        la = at(last) if last else None
+        if f is not None and la is not None and la < f:
+            la += timedelta(days=1)
+        if row is None:
+            row = AttendanceDay(person_id=pid, day=day)
+            db.add(row)
+        row.first_seen, row.last_seen, row.status = f, la, status
+        row.note, row.manual, row.edited_by = str(body.get("note", ""))[:200], True, user.username
+        audit(db, user, "attendance.edit", f"{p.full_name} {day} {first}-{last} {status}".strip())
+        db.commit()
+        return {"ok": True}
+
+    @app.get("/api/attendance.xlsx")
+    def attendance_xlsx(month: str = "", lang: str = "en", user: User = Depends(admin), db=Depends(db_dep)):
+        month = month_of(month)
+        data = att.workbook(month, [(p.full_name, s_.name if s_ else "", s) for p, s_, s in workforce_month(db, month)], lang)
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="attendance-{month}.xlsx"',
+                                 "Cache-Control": "no-store"})
+
     @app.get("/api/settings")
     def settings_get(user: User = Depends(viewer)):
         return core.settings.model_dump()

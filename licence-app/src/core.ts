@@ -17,7 +17,7 @@ export type Term = "1m" | "6m" | "1y" | "lifetime" | "date";
 export interface Request { fp: string[]; vm: boolean; host: string; created: string }
 export interface Payload {
   v: 2; id: string; customer: string; fp: string[]; host: string; issued: string; expires: string | null;
-  mode: "any" | "hotel" | "market"; cameras: number; vm: boolean; mk: string;
+  mode: "any" | "hotel" | "market" | "bank"; cameras: number; vm: boolean; mk: string;
 }
 export class LicenceError extends Error {
   constructor(public code: string) { super(code); }
@@ -126,7 +126,7 @@ function wrapModelKey(seed: Uint8Array, id: string, fp: string[]): string {
   return b64(concat(nonce, gcm(wrapKey, nonce, enc.encode("FRMK")).encrypt(master)));
 }
 
-export interface Options { customer: string; term: Term; date: string; mode: "any" | "hotel" | "market"; cameras: number; allowVm: boolean }
+export interface Options { customer: string; term: Term; date: string; mode: "any" | "hotel" | "market" | "bank"; cameras: number; allowVm: boolean }
 
 /** Sign a licence for the computer a request code came from. */
 export function issue(seed: Uint8Array, req: Request, o: Options, today = new Date()): { token: string; payload: Payload } {

@@ -9,6 +9,7 @@ root = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas, binaries, hidden = collect_all("onnxruntime")
 hidden += collect_submodules("uvicorn") + collect_submodules("websockets") + collect_submodules("fr_engine")
 hidden += collect_submodules("serial")  # passport readers on a COM port
+hidden += collect_submodules("openpyxl")  # the staff attendance report as an Excel file
 # The models that ship inside the engine: passport picture reader and body pose.
 datas += collect_data_files("fr_engine", includes=["builtin/*.onnx"])
 datas += [(os.path.join(root, "console", "dist"), "ui")]

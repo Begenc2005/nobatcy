@@ -240,7 +240,7 @@ function Maker({ t, seed, toast, onIssued }: { t: TFn; seed: Uint8Array; toast: 
   const [customer, setCustomer] = useState("");
   const [term, setTerm] = useState<Term>("1y");
   const [date, setDate] = useState("");
-  const [mode, setMode] = useState<"any" | "hotel" | "market">("any");
+  const [mode, setMode] = useState<"any" | "hotel" | "market" | "bank">("any");
   const [cameras, setCameras] = useState("0");
   const [allowVm, setAllowVm] = useState(false);
   const [err, setErr] = useState("");
@@ -305,7 +305,7 @@ function Maker({ t, seed, toast, onIssued }: { t: TFn; seed: Uint8Array; toast: 
         <div className="row wrap" style={{ gap: 16, alignItems: "flex-end" }}>
           <div className="col" style={{ gap: 8 }}>
             <span className="small mute" style={{ fontWeight: 500 }}>{t("f.mode")}</span>
-            <Seg label={t("f.mode")} value={mode} onChange={setMode} options={(["any", "hotel", "market"] as const).map((x) => ({ value: x, label: t(`mode.${x}`) }))} />
+            <Seg label={t("f.mode")} value={mode} onChange={setMode} options={(["any", "hotel", "market", "bank"] as const).map((x) => ({ value: x, label: t(`mode.${x}`) }))} />
           </div>
           <div className="grow" style={{ minWidth: 170 }}>
             <Field label={t("f.cameras")}><input className="input mono" type="number" min={0} inputMode="numeric" value={cameras} onChange={(e) => setCameras(e.target.value)} /></Field>

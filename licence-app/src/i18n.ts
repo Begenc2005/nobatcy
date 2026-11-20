@@ -3,7 +3,7 @@ export const LANGS: Lang[] = ["en", "ru", "tk", "tr"];
 const IDX: Record<Lang, number> = { en: 0, ru: 1, tk: 2, tr: 3 };
 const T: Record<string, [string, string, string, string]> = {
   "app": ["Licence Studio", "Студия лицензий", "Lisenziýa studiýasy", "Lisans Stüdyosu"],
-  "tagline": ["Licences for Face Recognition", "Лицензии для Face Recognition", "Face Recognition üçin lisenziýalar", "Face Recognition lisansları"],
+  "tagline": ["Licences for Nobatçy", "Лицензии для Nobatçy", "Nobatçy üçin lisenziýalar", "Nobatçy lisansları"],
   "setup.title": ["Bring in your key", "Добавьте ваш ключ", "Açaryňyzy goşuň", "Anahtarını ekle"],
   "setup.text": ["The key signs licences. It stays on this device only, encrypted with your PIN.", "Ключ подписывает лицензии. Он хранится только на этом устройстве, зашифрованный вашим PIN-кодом.", "Açar lisenziýalara gol çekýär. Ol diňe şu enjamda, PIN koduňyz bilen şifrlenip saklanýar.", "Anahtar lisansları imzalar. Yalnızca bu cihazda, PIN'inle şifrelenmiş olarak durur."],
   "setup.file": ["Choose license_private.pem", "Выберите license_private.pem", "license_private.pem saýlaň", "license_private.pem dosyasını seç"],
@@ -41,6 +41,7 @@ const T: Record<string, [string, string, string, string]> = {
   "mode.any": ["Any", "Любой", "Islendik", "Hepsi"],
   "mode.hotel": ["Hotel", "Отель", "Myhmanhana", "Otel"],
   "mode.market": ["Market", "Магазин", "Market", "Market"],
+  "mode.bank": ["Bank", "Банк", "Bank", "Banka"],
   "f.cameras": ["Cameras (0 = unlimited)", "Камеры (0 = без ограничений)", "Kameralar (0 = çäksiz)", "Kamera sayısı (0 = sınırsız)"],
   "f.vm": ["Allow this virtual machine", "Разрешить эту виртуальную машину", "Bu wirtual maşyna rugsat ber", "Bu sanal makineye izin ver"],
   "f.vm_hint": ["A copy of a virtual machine runs on the same licence. Allow it only for customers you trust.", "Копия виртуальной машины работает с той же лицензией. Разрешайте только клиентам, которым доверяете.", "Wirtual maşynyň nusgasy şol bir lisenziýa bilen işleýär. Diňe ynanýan müşderileriňize rugsat beriň.", "Sanal makinenin bir kopyası aynı lisansla çalışır. Yalnızca güvendiğin müşterilere izin ver."],
@@ -86,7 +87,7 @@ const T: Record<string, [string, string, string, string]> = {
   "theme.dark": ["Dark theme", "Тёмная тема", "Garaňky tema", "Koyu tema"],
   "lang": ["Language", "Язык", "Dil", "Dil"],
   "err.bad_key": ["This is not a licence key file.", "Это не файл ключа лицензий.", "Bu lisenziýa açar faýly däl.", "Bu bir lisans anahtar dosyası değil."],
-  "err.foreign_key": ["This key does not belong to Face Recognition: its public key is not in the program.", "Этот ключ не принадлежит Face Recognition: его открытого ключа нет в программе.", "Bu açar Face Recognition-a degişli däl: onuň açyk açary programmada ýok.", "Bu anahtar Face Recognition'a ait değil: açık anahtarı programda yok."],
+  "err.foreign_key": ["This key does not belong to Nobatçy: its public key is not in the program.", "Этот ключ не принадлежит Nobatçy: его открытого ключа нет в программе.", "Bu açar Nobatçy-a degişli däl: onuň açyk açary programmada ýok.", "Bu anahtar Nobatçy'a ait değil: açık anahtarı programda yok."],
   "err.bad_request_code": ["This is not a complete request code. Ask the customer to copy it again.", "Это неполный код запроса. Попросите клиента скопировать его ещё раз.", "Bu doly haýyş kody däl. Müşderiden ony gaýtadan göçürmegi haýyş ediň.", "Bu tam bir istek kodu değil. Müşteriden yeniden kopyalamasını iste."],
   "err.vm": ["The computer is a virtual machine. Allow it explicitly below to continue.", "Компьютер — виртуальная машина. Чтобы продолжить, разрешите это ниже.", "Kompýuter wirtual maşyn. Dowam etmek üçin aşakda aýratyn rugsat beriň.", "Bilgisayar bir sanal makine. Devam etmek için aşağıda açıkça izin ver."],
   "err.no_customer": ["Enter the customer's name.", "Введите имя клиента.", "Müşderiniň adyny giriziň.", "Müşterinin adını gir."],

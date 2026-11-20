@@ -1,3 +1,3 @@
-"""Face Recognition engine: person detection, tracking, face recognition and site rules."""
+"""Nobatçy engine: person detection, tracking, face recognition and site rules."""
 
-__version__ = "0.5.3"
+__version__ = "0.6.0"

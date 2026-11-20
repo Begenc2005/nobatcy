@@ -89,7 +89,7 @@ def issue(key_path: str, request: str, customer: str, term: str = "1y", expires:
         raise ValueError("the end date lies in the past")
     lic_id = secrets.token_hex(4)
     payload = {"v": 2, "id": lic_id, "customer": customer.strip()[:120], "fp": req["fp"], "host": req["host"],
-               "issued": today.isoformat(), "expires": end, "mode": mode if mode in ("hotel", "market") else "any",
+               "issued": today.isoformat(), "expires": end, "mode": mode if mode in ("hotel", "market", "bank") else "any",
                "cameras": max(0, int(cameras)), "vm": bool(req["vm"] and allow_vm),
                # The key of the model files, locked to this licence and this computer.
                "mk": lic.wrap_model_key(lic.model_master_key(key), lic_id, req["fp"])}
@@ -158,7 +158,7 @@ def window(check_only: bool = False) -> None:
     row(2, "Customer", ttk.Entry(frm, textvariable=customer))
     row(3, "Term", ttk.Combobox(frm, textvariable=term, values=list(TERM_NAMES.values()), state="readonly"))
     row(4, "...or end date (YYYY-MM-DD)", ttk.Entry(frm, textvariable=until))
-    row(5, "Site type", ttk.Combobox(frm, textvariable=mode, values=["any", "hotel", "market"], state="readonly"))
+    row(5, "Site type", ttk.Combobox(frm, textvariable=mode, values=["any", "hotel", "market", "bank"], state="readonly"))
     row(6, "Cameras (0 = unlimited)", ttk.Entry(frm, textvariable=cams))
     ttk.Checkbutton(frm, text="Allow a virtual machine (a copy of it would run on the same licence)", variable=allow_vm
                     ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--customer", required=True)
     i.add_argument("--term", choices=list(TERMS), default="1y")
     i.add_argument("--expires", default="", help="end date YYYY-MM-DD instead of a term")
-    i.add_argument("--mode", choices=["any", "hotel", "market"], default="any")
+    i.add_argument("--mode", choices=["any", "hotel", "market", "bank"], default="any")
     i.add_argument("--cameras", type=int, default=0, help="most cameras that may run (0 = unlimited)")
     i.add_argument("--out", help="write the licence to this file")
     s = sub.add_parser("show", help="show what a licence says")

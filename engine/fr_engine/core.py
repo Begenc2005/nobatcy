@@ -12,14 +12,15 @@ import cv2
 import numpy as np
 from sqlalchemy import delete, func, select
 
-from . import hardware, rules, vision
+from . import attendance, hardware, rules, vision
 from .config import Paths, Settings
 from .gallery import Gallery
 from .journey import Visits
 from .license import LicenseManager
 from .models import Embedder, FaceDetector, Liveness, PersonDetector, set_key as set_model_key
 from .readers import PassportHub
-from .store import (Camera, Embedding, Event, FaceSample, Person, Setting, User, Vault, Zone, open_db, utcnow)
+from .store import (AttendanceDay, Camera, Embedding, Event, FaceSample, Person, Setting, Shift, User, Vault, Zone, open_db,
+                    utcnow)
 
 if TYPE_CHECKING:
     from .pipeline import CameraWorker
@@ -61,6 +62,8 @@ class Core:
         self.events: deque[dict] = deque(maxlen=500)
         self.event_seq = 0
         self._cooldown: dict[tuple, float] = {}
+        self._attendance_at: dict[int, float] = {}
+        self.shifts: dict[int, attendance.ShiftInfo] = {}
         self._lock = threading.RLock()
         self._model_lock = threading.RLock()
         self._reembed_lock = threading.Lock()
@@ -261,8 +264,10 @@ class Core:
     def refresh_caches(self) -> None:
         with self.Session() as db:
             self.people = {p.id: rules.PersonInfo(p.id, p.full_name, p.category, p.watchlist,
-                                                  tuple(p.allowed_zones or ()), p.valid_until)
+                                                  tuple(p.allowed_zones or ()), p.valid_until, p.shift_id)
                            for p in db.scalars(select(Person))}
+            self.shifts = {s.id: attendance.ShiftInfo(s.id, s.name, s.start, s.end, s.days, s.grace_min, s.break_min)
+                           for s in db.scalars(select(Shift))}
             self.zones = {z.id: rules.ZoneInfo(z.id, z.name, z.restricted, z.dwell_limit_s, z.kind or "normal")
                           for z in db.scalars(select(Zone))}
 
@@ -446,15 +451,46 @@ class Core:
             payload["seq"] = self.event_seq
             self.events.append(payload)
 
+    def attendance_seen(self, person: rules.PersonInfo) -> None:
+        """A member of staff is in view: move their working day's first and last sighting.
+
+        Written at once when it is the first sighting of the day, then at most once a minute.
+        """
+        if person.category not in rules.WORKFORCE:
+            return
+        now = datetime.now()
+        with self._lock:
+            if now.timestamp() - self._attendance_at.get(person.id, 0.0) < 60.0:
+                return
+            self._attendance_at[person.id] = now.timestamp()
+        day = attendance.work_day(self.shifts.get(person.shift_id) if person.shift_id else None, now).isoformat()
+        try:
+            with self.Session() as db:
+                row = db.scalar(select(AttendanceDay).where(AttendanceDay.person_id == person.id, AttendanceDay.day == day))
+                if row is None:
+                    db.add(AttendanceDay(person_id=person.id, day=day, first_seen=now, last_seen=now))
+                elif not row.manual:  # a day corrected by hand is left as the manager set it
+                    if row.first_seen is None or now < row.first_seen:
+                        row.first_seen = now
+                    if row.last_seen is None or now > row.last_seen:
+                        row.last_seen = now
+                db.commit()
+        except Exception:  # noqa: BLE001 - two cameras seeing the same person at once: the other one wrote it
+            log.debug("attendance write skipped", exc_info=True)
+
     def stats(self) -> dict:
         midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         since = utcnow() - (datetime.now() - midnight)
         with self.Session() as db:
-            def n(kind: str) -> int:
-                return db.scalar(select(func.count()).select_from(Event).where(Event.kind == kind, Event.ts >= since)) or 0
+            def n(*where) -> int:
+                return db.scalar(select(func.count()).select_from(Event).where(Event.ts >= since, *where)) or 0
+            # A sighting that broke a rule is written once, as the alert: it still counts as recognised or unknown.
+            unknown_alert = Event.rule.in_((rules.UNKNOWN_RESTRICTED, rules.UNKNOWN_PERSON))
             return {
                 "in_view": sum(len(w.tracks_out) for w in self.workers.values()),
-                "recognized_today": n("recognized"), "unknown_today": n("unknown"), "alerts_today": n("alert"),
+                "recognized_today": n(Event.person_id.is_not(None), Event.kind.in_(("recognized", "alert"))),
+                "unknown_today": n(Event.kind == "unknown") + n(Event.kind == "alert", unknown_alert),
+                "alerts_today": n(Event.kind == "alert"),
                 "enrolled": db.scalar(select(func.count()).select_from(Person)) or 0,
                 "cameras_online": sum(1 for w in self.workers.values() if w.status == "online"),
                 "cameras_total": db.scalar(select(func.count()).select_from(Camera)) or 0,
