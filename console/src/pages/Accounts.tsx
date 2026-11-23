@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Role, type User } from "../api";
-import { errorText, Field, Icon, Modal, Switch, useApp } from "../ui";
+import { errorText, Field, fullDateTimeOf, Icon, Modal, Switch, useApp } from "../ui";
 
 const ROLES: Role[] = ["superadmin", "admin", "viewer"];
 type Draft = Partial<User> & { password?: string };
 
 /** Only rank 1 (Super Admin) ever sees this page; the engine refuses everyone else as well. */
 export default function Accounts() {
-  const { t, toast, user } = useApp();
+  const { t, lang, toast, user } = useApp();
   const [list, setList] = useState<User[] | null>(null);
   const [d, setD] = useState<Draft | null>(null);
 
@@ -58,9 +58,9 @@ export default function Accounts() {
           <div className="col" style={{ gap: 6, maxHeight: 340, overflowY: "auto" }}>
             {log.map((a) => (
               <div key={a.id} className="row small" style={{ gap: 12 }}>
-                <span className="mono tiny mute" style={{ flex: "none" }}>{new Date(a.ts).toLocaleString()}</span>
+                <span className="mono tiny mute" style={{ flex: "none" }}>{fullDateTimeOf(a.ts, lang)}</span>
                 <b style={{ flex: "none" }}>@{a.username}</b>
-                <span className="mono tiny">{a.action}</span>
+                <span className="tiny">{auditLabel(a.action, lang)}</span>
                 <span className="tiny mute ellipsis">{a.detail}</span>
               </div>
             ))}
@@ -98,4 +98,38 @@ export default function Accounts() {
       )}
     </>
   );
+}
+
+const AUDIT: Record<string, [string, string, string]> = {
+  // action: [English, Turkish, Turkmen]
+  "login": ["Signed in", "Giriş yaptı", "Ulgama girdi"],
+  "password.change": ["Changed password", "Şifre değiştirdi", "Açar sözüni üýtgetdi"],
+  "user.create": ["Added account", "Hesap ekledi", "Hasap döretdi"],
+  "user.update": ["Changed account", "Hesabı değiştirdi", "Hasaby üýtgetdi"],
+  "user.delete": ["Deleted account", "Hesabı sildi", "Hasaby pozdy"],
+  "person.create": ["Added person", "Kişi ekledi", "Adam goşdy"],
+  "person.update": ["Changed person", "Kişiyi değiştirdi", "Adamy üýtgetdi"],
+  "person.delete": ["Deleted person", "Kişiyi sildi", "Adamy pozdy"],
+  "sample.add": ["Added photo", "Fotoğraf ekledi", "Surat goşdy"],
+  "sample.delete": ["Deleted photo", "Fotoğrafı sildi", "Suraty pozdy"],
+  "camera.create": ["Added camera", "Kamera ekledi", "Kamera goşdy"],
+  "camera.update": ["Changed camera", "Kamerayı değiştirdi", "Kamerany üýtgetdi"],
+  "camera.delete": ["Deleted camera", "Kamerayı sildi", "Kamerany pozdy"],
+  "zone.create": ["Added zone", "Bölge ekledi", "Zolak goşdy"],
+  "zone.update": ["Changed zone", "Bölgeyi değiştirdi", "Zolagy üýtgetdi"],
+  "zone.delete": ["Deleted zone", "Bölgeyi sildi", "Zolagy pozdy"],
+  "event.ack": ["Handled alert", "Uyarıyla ilgilendi", "Duýduryşa seretdi"],
+  "shift.create": ["Added shift", "Vardiya ekledi", "Smena goşdy"],
+  "shift.update": ["Changed shift", "Vardiyayı değiştirdi", "Smenany üýtgetdi"],
+  "shift.delete": ["Deleted shift", "Vardiyayı sildi", "Smenany pozdy"],
+  "attendance.edit": ["Edited attendance", "Devamı düzeltti", "Gatnawy düzetdi"],
+  "attendance.reset": ["Reset attendance", "Devamı sıfırladı", "Gatnawy yzyna gaýtardy"],
+  "settings.update": ["Changed settings", "Ayarları değiştirdi", "Sazlamalary üýtgetdi"],
+  "system.shutdown": ["Stopped the engine", "Motoru durdurdu", "Hereketlendirijini saklady"],
+  "system.shutdown_refused": ["Wrong password to stop the engine", "Motoru durdurmak için yanlış şifre", "Hereketlendirijini saklamak üçin nädogry açar söz"],
+};
+function auditLabel(action: string, lang: string): string {
+  const row = AUDIT[action];
+  if (!row) return action;
+  return lang === "tk" ? row[2] : lang === "tr" ? row[1] : row[0];
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, imageUrl, type AttDay, type AttPerson, type Shift } from "../api";
 import { catLabel } from "../site";
-import { errorText, Field, Icon, Modal, Select, useApp } from "../ui";
+import { errorText, Field, Icon, Modal, Select, useApp, dayWeekdayOf, longDayOf, monthYearOf, weekdayShortOf } from "../ui";
 
 /** Minutes as hours:minutes, "152:30". */
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
@@ -21,7 +21,7 @@ export default function Staff() {
   const [rows, setRows] = useState<AttPerson[] | null>(null);
   const [open, setOpen] = useState<AttPerson | null>(null);
   const [shifts, setShifts] = useState(false);
-  const monthName = new Date(`${month}-01T12:00:00`).toLocaleDateString(lang === "tk" ? "tk-TM" : lang, { month: "long", year: "numeric" });
+  const monthName = monthYearOf(new Date(`${month}-01T12:00:00`), lang);
 
   const load = useCallback(() => {
     api<{ people: AttPerson[] }>(`/api/attendance?month=${month}`).then((r) => setRows(r.people)).catch((e) => { setRows([]); toast(errorText(e, t), "alert"); });
@@ -97,7 +97,7 @@ function PersonMonth({ who, month, monthName, onClose, onChanged }: {
     api<{ days: AttDay[] }>(`/api/attendance/${who.person_id}?month=${month}`).then((r) => setDays(r.days)).catch((e) => toast(errorText(e, t), "alert"));
   }, [who.person_id, month, t, toast]);
   useEffect(load, [load]);
-  const dayName = (d: AttDay) => new Date(`${d.day}T12:00:00`).toLocaleDateString(lang === "tk" ? "tk-TM" : lang, { day: "numeric", weekday: "short" });
+  const dayName = (d: AttDay) => dayWeekdayOf(new Date(`${d.day}T12:00:00`), lang);
   return (
     <Modal wide title={`${who.name} · ${monthName}`} onClose={onClose}>
       <div className="row wrap" style={{ gap: 8 }}>
@@ -157,7 +157,7 @@ function EditDay({ pid, name, day, onClose, onSaved }: { pid: number; name: stri
     catch (e) { toast(errorText(e, t), "alert"); }
     finally { setBusy(false); }
   };
-  const date = new Date(`${day.day}T12:00:00`).toLocaleDateString(lang === "tk" ? "tk-TM" : lang, { day: "numeric", month: "long", weekday: "long" });
+  const date = longDayOf(new Date(`${day.day}T12:00:00`), lang);
   return (
     <Modal title={`${name} · ${date}`} onClose={onClose} footer={<>
       {(day.manual || day.first) && (
@@ -191,7 +191,7 @@ function Shifts({ onClose }: { onClose: () => void }) {
   const [cur, setCur] = useState<Partial<Shift> | null>(null);
   const load = useCallback(() => { api<Shift[]>("/api/shifts").then(setList).catch(() => setList([])); }, []);
   useEffect(load, [load]);
-  const wd = (i: number) => new Date(2024, 0, 1 + i).toLocaleDateString(lang === "tk" ? "tk-TM" : lang, { weekday: "short" });  // 1 Jan 2024 was a Monday
+  const wd = (i: number) => weekdayShortOf(new Date(2024, 0, 1 + i), lang);  // 1 Jan 2024 was a Monday
   const save = async () => {
     if (!cur) return;
     try {

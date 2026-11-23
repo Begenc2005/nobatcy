@@ -247,11 +247,44 @@ export function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase() ?? "").join("");
 }
 
+// Chromium has no Turkmen dates, so Turkmen month and day names live here.
+const TK_MONTHS = ["Ýanwar", "Fewral", "Mart", "Aprel", "Maý", "Iýun", "Iýul", "Awgust", "Sentýabr", "Oktýabr", "Noýabr", "Dekabr"];
+const TK_MONTHS_SHORT = ["Ýan", "Few", "Mar", "Apr", "Maý", "Iýn", "Iýl", "Awg", "Sen", "Okt", "Noý", "Dek"];
+const TK_DAYS = ["Ýekşenbe", "Duşenbe", "Sişenbe", "Çarşenbe", "Penşenbe", "Anna", "Şenbe"];
+const TK_DAYS_SHORT = ["Ýek", "Duş", "Siş", "Çar", "Pen", "Ann", "Şen"];
+const pad = (n: number) => String(n).padStart(2, "0");
+const hms = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+
 export function timeOf(iso: string, lang: string): string {
-  return new Date(iso).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const d = new Date(iso);
+  if (lang === "tk") return hms(d);
+  return d.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 export function dateTimeOf(iso: string, lang: string): string {
-  return new Date(iso).toLocaleString(lang, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const d = new Date(iso);
+  if (lang === "tk") return `${pad(d.getDate())} ${TK_MONTHS_SHORT[d.getMonth()]}, ${hms(d)}`;
+  return d.toLocaleString(lang, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+export function fullDateTimeOf(iso: string, lang: string): string {
+  const d = new Date(iso);
+  if (lang === "tk") return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${hms(d)}`;
+  return d.toLocaleString(lang);
+}
+export function monthYearOf(d: Date, lang: string): string {
+  if (lang === "tk") return `${TK_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  return d.toLocaleDateString(lang, { month: "long", year: "numeric" });
+}
+export function dayWeekdayOf(d: Date, lang: string): string {
+  if (lang === "tk") return `${d.getDate()} ${TK_DAYS_SHORT[d.getDay()]}`;
+  return d.toLocaleDateString(lang, { day: "numeric", weekday: "short" });
+}
+export function longDayOf(d: Date, lang: string): string {
+  if (lang === "tk") return `${d.getDate()} ${TK_MONTHS[d.getMonth()]}, ${TK_DAYS[d.getDay()]}`;
+  return d.toLocaleDateString(lang, { day: "numeric", month: "long", weekday: "long" });
+}
+export function weekdayShortOf(d: Date, lang: string): string {
+  if (lang === "tk") return TK_DAYS_SHORT[d.getDay()];
+  return d.toLocaleDateString(lang, { weekday: "short" });
 }
 
 export function beep() {
