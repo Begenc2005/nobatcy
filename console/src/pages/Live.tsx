@@ -116,7 +116,10 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
     return () => clearInterval(timer);
   }, []);
 
-  const last = useMemo(() => events.find((e) => e.kind === "recognized" && e.person_id), [events]);
+  // The newest of: a recognised person, or an alert about someone the system does not know.
+  const top = useMemo(() => events.find((e) => (e.kind === "recognized" && e.person_id) || (e.kind === "alert" && !e.person_id)), [events]);
+  const intruder = top && top.kind === "alert" ? top : null;
+  const last = top && !intruder ? top : undefined;
   useEffect(() => {
     if (!last?.person_id) return setPerson(null);
     api<Person>(`/api/persons/${last.person_id}`).then(setPerson).catch(() => setPerson(null));
@@ -134,10 +137,26 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
 
         <section className="glass panel pop col" style={{ flex: "1 1 340px", minWidth: 0, gap: 18 }} aria-label={t("live.last")}>
           <div className="row between">
-            <h2 className="small mute" style={{ fontWeight: 600 }}>{t("live.last")}</h2>
+            <h2 className="small mute" style={{ fontWeight: 600 }}>{t(intruder ? "live.last_alert" : "live.last")}</h2>
             {last && <span className="chip">{t("live.match")}</span>}
+            {intruder && <span className="chip red">{t("live.alert_chip")}</span>}
           </div>
-          {!last ? <p className="empty">{t("live.nothing_yet")}</p> : (
+          {intruder ? (
+            <>
+              <div className="row" style={{ gap: 16 }} key={intruder.id}>
+                <SecureImg className="avatar big pop" alt="" path={intruder.has_snapshot ? `/api/events/${intruder.id}/snapshot.jpg` : null} fallback="?" />
+                <div className="col grow" style={{ gap: 4 }}>
+                  <h1 style={{ fontSize: 26 }}>{t("live.unknown_person")}</h1>
+                  <span className="small" style={{ color: "var(--danger)", fontWeight: 600 }}>{t(`rule.${intruder.rule}`)}</span>
+                </div>
+              </div>
+              <dl className="kv">
+                <dt>{t("live.camera")}</dt><dd>{intruder.camera_name}{intruder.zone_name ? ` · ${intruder.zone_name}` : ""}</dd>
+                <dt>{t("live.seen_at")}</dt><dd className="mono">{timeOf(intruder.ts, lang)}</dd>
+              </dl>
+              <button className="btn primary" onClick={() => go("events")}>{t("live.open_event")}</button>
+            </>
+          ) : !last ? <p className="empty">{t("live.nothing_yet")}</p> : (
             <>
               <div className="row" style={{ gap: 16 }} key={last.id}>
                 <SecureImg className="avatar big pop" alt={last.person_name}
