@@ -435,7 +435,7 @@ class Core:
                 break
 
     def record_event(self, kind: str, camera: "CameraWorker", track_id: int, person_id: int | None,
-                     score: float, rule: str = "", snapshot: bytes | None = None) -> None:
+                     score: float, rule: str = "", snapshot: bytes | None = None) -> int:
         p = self.people.get(person_id) if person_id else None
         with self.Session() as db:
             ev = Event(kind=kind, rule=rule, camera_id=camera.id, camera_name=camera.name,
@@ -446,6 +446,34 @@ class Core:
             db.commit()
             payload = event_dict(ev)
         payload["category"] = p.category if p else ""
+        with self._lock:
+            self.event_seq += 1
+            payload["seq"] = self.event_seq
+            self.events.append(payload)
+        return int(payload["id"])
+
+    def update_event(self, event_id: int | None, rule: str | None = None, person_id: int | None = None,
+                     score: float | None = None, snapshot: bytes | None = None) -> None:
+        """Correct an event while the same sighting goes on (a face showed after all, a name was found)."""
+        if event_id is None:
+            return
+        p = self.people.get(person_id) if person_id else None
+        with self.Session() as db:
+            ev = db.get(Event, event_id)
+            if ev is None:
+                return
+            if rule:
+                ev.rule = rule
+            if p is not None:
+                ev.person_id, ev.person_name = p.id, p.name
+            if score is not None:
+                ev.score = float(score)
+            if snapshot:
+                ev.snapshot_enc = self.vault.seal(snapshot)
+            db.commit()
+            payload = event_dict(ev)
+        payload["category"] = p.category if p else ""
+        payload["update"] = True
         with self._lock:
             self.event_seq += 1
             payload["seq"] = self.event_seq
@@ -485,7 +513,7 @@ class Core:
             def n(*where) -> int:
                 return db.scalar(select(func.count()).select_from(Event).where(Event.ts >= since, *where)) or 0
             # A sighting that broke a rule is written once, as the alert: it still counts as recognised or unknown.
-            unknown_alert = Event.rule.in_((rules.UNKNOWN_RESTRICTED, rules.UNKNOWN_PERSON))
+            unknown_alert = Event.rule.in_((rules.UNKNOWN_RESTRICTED, rules.UNIDENTIFIED_RESTRICTED, rules.UNKNOWN_PERSON))
             return {
                 "in_view": sum(len(w.tracks_out) for w in self.workers.values()),
                 "recognized_today": n(Event.person_id.is_not(None), Event.kind.in_(("recognized", "alert"))),

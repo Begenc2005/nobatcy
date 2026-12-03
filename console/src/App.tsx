@@ -95,7 +95,12 @@ export default function App() {
       }
       if (msg.type === "passport") { setPassport(msg.read); beep(); }
       if (msg.type === "event") {
-        const ev: Ev = msg.event;
+        const ev: Ev & { update?: boolean } = msg.event;
+        if (ev.update) {
+          // The same sighting, known better now: correct the line already shown, no second alarm.
+          setLastEvents((x) => x.some((e) => e.id === ev.id) ? x.map((e) => (e.id === ev.id ? ev : e)) : [ev, ...x].slice(0, 60));
+          return;
+        }
         setLastEvents((x) => [ev, ...x].slice(0, 60));
         if (ev.kind === "alert") {
           toast(`${translate(lang, `rule.${ev.rule}`)} · ${ev.person_name || translate(lang, "live.unknown_person")} · ${ev.camera_name}`, "alert");

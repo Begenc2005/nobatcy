@@ -11,11 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from .voting import RECOGNIZED, UNKNOWN
+from .voting import RECOGNIZED, UNIDENTIFIED, UNKNOWN
 
 WATCHLIST = "watchlist"
 UNAUTHORIZED_ZONE = "unauthorized_zone"
 UNKNOWN_RESTRICTED = "unknown_in_restricted"
+UNIDENTIFIED_RESTRICTED = "unidentified_in_restricted"  # in a closed zone, face never seen clearly
 UNKNOWN_PERSON = "unknown_person"
 EXPIRED = "expired_access"
 DWELL = "dwell"
@@ -24,7 +25,7 @@ CONCEALMENT = "concealment"
 
 # When one sighting breaks several rules at once, only the most serious is written as an event
 # (the live view still shows all of them): first in this list wins.
-PRIORITY = (WATCHLIST, UNKNOWN_RESTRICTED, UNAUTHORIZED_ZONE, EXPIRED, EXIT_NO_CHECKOUT, CONCEALMENT, DWELL, UNKNOWN_PERSON)
+PRIORITY = (WATCHLIST, UNKNOWN_RESTRICTED, UNIDENTIFIED_RESTRICTED, UNAUTHORIZED_ZONE, EXPIRED, EXIT_NO_CHECKOUT, CONCEALMENT, DWELL, UNKNOWN_PERSON)
 
 
 def most_serious(names: list[str]) -> str | None:
@@ -112,6 +113,9 @@ def evaluate(site_mode: str, state: str, person: PersonInfo | None, zone: ZoneIn
             alerts.append(UNKNOWN_RESTRICTED)
         elif alert_unknown_everywhere:
             alerts.append(UNKNOWN_PERSON)
+    elif state == UNIDENTIFIED and allowed is not None:
+        # Elsewhere someone whose face never showed is not alerted: a lobby is full of people seen from behind.
+        alerts.append(UNIDENTIFIED_RESTRICTED)
     is_staff = state == RECOGNIZED and person is not None and person.category in WORKFORCE
     if zone.dwell_limit_s > 0 and seconds_in_view >= zone.dwell_limit_s and not is_staff:
         alerts.append(DWELL)

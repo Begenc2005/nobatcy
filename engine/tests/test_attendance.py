@@ -73,3 +73,18 @@ def test_categories_and_zones_per_site():
     counter = rules.ZoneInfo(6, "Counter", kind="staff")
     assert rules.evaluate("bank", rules.RECOGNIZED, rules.PersonInfo(3, "G", "security"), counter, 1, now) == []
     assert rules.most_serious([rules.DWELL, rules.UNKNOWN_RESTRICTED]) == rules.UNKNOWN_RESTRICTED
+
+
+def test_month_totals_add_up_while_today_is_still_running():
+    from types import SimpleNamespace as NS
+    from datetime import datetime as dt
+    from fr_engine import attendance as A
+    shift = A.ShiftInfo(1, "Day", "09:00", "18:00", "1111111", 10, 60)
+    recs = {
+        "2026-12-01": NS(first_seen=dt(2026, 12, 1, 8, 0), last_seen=dt(2026, 12, 1, 15, 0), status="", manual=False, note=""),
+        "2026-12-02": NS(first_seen=dt(2026, 12, 2, 7, 30), last_seen=dt(2026, 12, 2, 12, 0), status="", manual=False, note=""),
+    }
+    s = A.summarize("2026-12", shift, recs, dt(2026, 12, 2, 12, 5), since=None)
+    # worked = expected - missing + overtime must hold for the month, today's open shift left out
+    assert s.worked == s.expected - s.missing + s.overtime
+    assert s.days[-1].pending and s.days[-1].late == 0

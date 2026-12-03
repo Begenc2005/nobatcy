@@ -362,3 +362,140 @@ def test_hotel_zone_types_decide_who_belongs():
     # Hotel zone types mean nothing in a market, and the other way round.
     assert rules.evaluate("market", RECOGNIZED, who("visitor"), floor, 5, now) == []
     assert rules.kinds_for("hotel") == rules.HOTEL_KINDS and "sales" not in rules.kinds_for("hotel")
+
+
+# ---------------------------------------------------------------- nobody passes without a record
+from fr_engine.voting import UNIDENTIFIED  # noqa: E402
+
+
+def test_runner_keeps_one_track_when_boxes_stop_overlapping():
+    # A slow camera sees a runner move a whole body width between frames: IoU is 0, the track must hold.
+    tr = ByteTracker(high=0.5, low=0.1, lost_seconds=2.0)
+    ids = []
+    for i in range(6):
+        x = 50 + 90 * i  # box is 60 px wide: no overlap between frames
+        out = tr.update(np.array([[x, 100, x + 60, 300]], np.float32), np.array([0.6], np.float32), i * 0.3)
+        ids += [o.id for o in out]
+    assert len(ids) >= 5 and len(set(ids)) == 1
+
+
+def test_blurred_runner_still_starts_a_track():
+    # Motion blur lowers the detector's confidence; two frames at 0.4 are enough to follow the person.
+    tr = ByteTracker(high=0.5, low=0.1)
+    tr.update(np.array([[10, 10, 60, 200]], np.float32), np.array([0.4], np.float32), 0.0)
+    out = tr.update(np.array([[80, 10, 130, 200]], np.float32), np.array([0.4], np.float32), 0.2)
+    assert len(out) == 1
+
+
+def test_very_sure_box_is_shown_from_the_first_frame():
+    tr = ByteTracker(high=0.5, low=0.1)
+    assert len(tr.update(np.array([[10, 10, 60, 200]], np.float32), np.array([0.9], np.float32), 0.0)) == 1
+
+
+def test_final_decision_when_the_person_leaves_early():
+    cfg = RecognitionSettings()
+    tv = TrackVote()
+    assert tv.final(cfg).state == UNIDENTIFIED  # face never seen
+    tv = TrackVote()
+    tv.add(0.6, Match(1, 0.12, None, 0, [(1, 0.12)]))
+    assert tv.final(cfg).state == UNKNOWN  # one look, like nobody enrolled
+    tv = TrackVote()
+    tv.add(0.6, Match(1, 0.40, None, 0, [(1, 0.40)]))
+    assert tv.final(cfg).state == UNIDENTIFIED  # a bit like someone: not called a stranger, not given a name
+    tv = TrackVote()
+    for _ in range(2):
+        tv.add(0.7, Match(1, 0.62, 2, 0.1, [(1, 0.62), (2, 0.1)]))
+    d = tv.final(cfg)
+    assert d.state == RECOGNIZED and d.person_id == 1  # two clear frames are enough at the exit
+
+
+def test_long_doubt_ends_as_unknown():
+    cfg = RecognitionSettings()
+    tv = TrackVote()
+    for _ in range(2 * cfg.unknown_frames):
+        tv.add(0.7, Match(1, 0.33, None, 0, [(1, 0.33)]))
+    assert tv.decide(cfg).state == UNKNOWN
+
+
+def test_unidentified_alerts_only_in_closed_zones():
+    vault = rules.ZoneInfo(5, "Vault", True, kind="vault")
+    lobby = rules.ZoneInfo(1, "Lobby", False)
+    now = __import__("datetime").datetime(2026, 1, 1)
+    assert rules.evaluate("bank", UNIDENTIFIED, None, vault, 1, now) == [rules.UNIDENTIFIED_RESTRICTED]
+    assert rules.evaluate("bank", UNIDENTIFIED, None, lobby, 1, now, True) == []
+
+
+class _FakeCore:
+    def __init__(self, site_mode="bank"):
+        from fr_engine.config import Settings
+        self.settings = Settings(site_mode=site_mode)
+        self.people = {}
+        self.events, self.updates = [], []
+
+    def cooldown_ok(self, *_):
+        return True
+
+    def unknown_identity(self, *_):
+        return 7
+
+    def attendance_seen(self, *_):
+        pass
+
+    def record_event(self, kind, cam, tid, pid, score, rule="", snapshot=None):
+        self.events.append((kind, rule, snapshot))
+        return len(self.events)
+
+    def update_event(self, eid, rule=None, person_id=None, score=None, snapshot=None):
+        self.updates.append((eid, rule, person_id))
+
+
+def _worker(core, zone):
+    from fr_engine.pipeline import CameraWorker
+    return CameraWorker(core, 1, "Cam", "0", zone)
+
+
+def test_face_hidden_in_vault_raises_an_alert_while_in_view_and_once_only():
+    from fr_engine.pipeline import TrackState
+    core = _FakeCore()
+    w = _worker(core, rules.ZoneInfo(5, "Vault", True, kind="vault"))
+    st = TrackState(first_seen=0.0, hits=5, body_snap=b"body")
+    w._after_decision(3, st, 1.0)
+    assert core.events == []  # still within the grace time
+    w._after_decision(3, st, 4.0)
+    assert core.events == [("alert", rules.UNIDENTIFIED_RESTRICTED, b"body")]
+    w._after_decision(3, st, 5.0)
+    w._finish(3, st, 6.0)  # leaves without ever showing the face
+    assert len(core.events) == 1
+
+
+def test_face_shown_after_the_alert_corrects_the_same_event():
+    from fr_engine.pipeline import TrackState
+    core = _FakeCore()
+    w = _worker(core, rules.ZoneInfo(5, "Vault", True, kind="vault"))
+    st = TrackState(first_seen=0.0, hits=5, body_snap=b"body")
+    w._after_decision(3, st, 4.0)
+    st.vote.add(0.7, Match(1, 0.10, None, 0, [(1, 0.10)]))
+    st.best_vecs = {"x": np.zeros(4, np.float32)}
+    w._finish(3, st, 5.0)  # one clear look at a stranger, then gone
+    assert len(core.events) == 1 and core.updates == [(1, rules.UNKNOWN_RESTRICTED, None)]
+
+
+def test_runner_through_the_lobby_with_a_glimpse_is_recorded():
+    from fr_engine.pipeline import TrackState
+    core = _FakeCore("hotel")
+    w = _worker(core, rules.ZoneInfo(1, "Lobby", False))
+    st = TrackState(first_seen=0.0, hits=3, glimpses=1, glimpse_snap=b"face")
+    w._finish(4, st, 1.0)  # a blurred face, then gone: not enough to name, still recorded
+    assert core.events == [("unknown", "", b"face")]
+    core.events.clear()
+    st = TrackState(first_seen=0.0, hits=3, body_snap=b"back")
+    w._finish(5, st, 1.0)  # seen only from behind in a lobby: nothing to alert about
+    assert core.events == []
+
+
+def test_single_frame_false_detection_is_not_recorded():
+    from fr_engine.pipeline import TrackState
+    core = _FakeCore()
+    w = _worker(core, rules.ZoneInfo(5, "Vault", True, kind="vault"))
+    w._finish(9, TrackState(first_seen=0.0, hits=1, body_snap=b"x"), 1.0)
+    assert core.events == []

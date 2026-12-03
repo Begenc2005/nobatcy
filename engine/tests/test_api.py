@@ -38,7 +38,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.6.0", "site_mode": "market",
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.6.1", "site_mode": "market",
                                                    "license": "valid", "license_mode": "any"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401

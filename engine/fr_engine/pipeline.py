@@ -15,7 +15,7 @@ from . import rules, vision
 from .gesture import GestureWatch
 from .store import utcnow
 from .tracker import ByteTracker, iou_matrix
-from .voting import ANALYZING, RECOGNIZED, UNKNOWN, TrackVote
+from .voting import ANALYZING, RECOGNIZED, UNIDENTIFIED, UNKNOWN, TrackVote
 
 log = logging.getLogger(__name__)
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
@@ -57,6 +57,19 @@ class TrackState:
     journey_at: float = 0.0
     gesture: GestureWatch = field(default_factory=GestureWatch)
     pose_at: float = 0.0
+    hits: int = 0               # frames the person was detected in
+    glimpses: int = 0           # frames a face was found in, good enough to recognise or not
+    glimpse_q: float = -1.0
+    glimpse_snap: bytes | None = None  # the person when a face was last best seen, if no good frame came
+    body_area: float = 0.0
+    body_snap: bytes | None = None     # the person at their largest, for someone whose face never showed
+    alert_event: int | None = None     # the one event this sighting raised, updated as more is learned
+    alert_rule: str = ""
+    finished: bool = False
+
+    def evidence(self) -> bytes | None:
+        """The best picture of this sighting: a good face, else any face, else the whole person."""
+        return self.snapshot or self.glimpse_snap or self.body_snap
 
 
 class CameraWorker:
@@ -176,9 +189,12 @@ class CameraWorker:
             tracks = self._tracker.update(boxes, scores, now)
             alive = {t.id for t in self._tracker.tracks}
             for tid in [k for k in self._states if k not in alive]:
-                del self._states[tid]
+                st = self._states.pop(tid)
+                if core.state == "ready":
+                    self._finish(tid, st, now)
             if core.state == "ready":
                 self._recognise(frame, tracks, now)
+                self._keep_body(frame, tracks)
                 if cfg.site_mode == "market" and cfg.market.gesture and self.zone.kind == "sales" and core.pose is not None:
                     self._gestures(frame, tracks, now)
         out = []
@@ -251,6 +267,11 @@ class CameraWorker:
             if any(iou_matrix(box[None], other[None])[0, 0] > 0.5 for other in taken):
                 continue
             taken.append(box)
+            st.glimpses += 1
+            if st.snapshot is None and score > st.glimpse_q:
+                # Even a face too blurred or turned to recognise is evidence: keep the person as seen then.
+                st.glimpse_q = score
+                st.glimpse_snap = self._crop(frame, t.box) or st.glimpse_snap
             aligned = vision.align(frame, kps)
             # A cheap first look at quality avoids running the big models on hopeless frames.
             if vision.quality(aligned, box, kps, score) < rec.quality_min * 0.7:
@@ -269,17 +290,43 @@ class CameraWorker:
                 st.best_q, st.snapshot, st.best_vecs, st.unknown_id = -1.0, None, {}, 0
             if q > st.best_q:
                 st.best_q, st.best_vecs = q, vecs
-                bx = t.box
-                mx, my = 0.08 * (bx[2] - bx[0]), 0.05 * (bx[3] - bx[1])
-                snap = frame[int(max(0, bx[1] - my)):int(min(h, bx[3] + my)),
-                             int(max(0, bx[0] - mx)):int(min(w, bx[2] + mx))]
-                if snap.size:
-                    st.snapshot = cv2.imencode(".jpg", snap, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+                st.snapshot = self._crop(frame, t.box) or st.snapshot
             st.vote.decide(rec)
         for t in tracks:
-            self._after_decision(t, self._states[t.id], now)
+            st = self._states[t.id]
+            st.hits = t.hits
+            self._after_decision(t.id, st, now)
 
-    def _after_decision(self, t, st: TrackState, now: float) -> None:
+    @staticmethod
+    def _crop(frame: np.ndarray, bx) -> bytes | None:
+        h, w = frame.shape[:2]
+        mx, my = 0.08 * (bx[2] - bx[0]), 0.05 * (bx[3] - bx[1])
+        snap = frame[int(max(0, bx[1] - my)):int(min(h, bx[3] + my)), int(max(0, bx[0] - mx)):int(min(w, bx[2] + mx))]
+        if not snap.size:
+            return None
+        return cv2.imencode(".jpg", snap, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+
+    def _keep_body(self, frame: np.ndarray, tracks: list) -> None:
+        """For people not yet named, keep a picture of them at their largest (a face may never show)."""
+        for t in tracks:
+            st = self._states.get(t.id)
+            if st is None or st.snapshot is not None or st.vote.decision.state == RECOGNIZED:
+                continue
+            bx = t.box
+            area = float((bx[2] - bx[0]) * (bx[3] - bx[1]))
+            if area > st.body_area * 1.2:
+                st.body_area = area
+                st.body_snap = self._crop(frame, bx) or st.body_snap
+
+    def _finish(self, tid: int, st: TrackState, now: float) -> None:
+        """The person has left the view. If no decision was reached, decide now from what was seen."""
+        if st.finished or st.hits < 2 or st.vote.decision.state != ANALYZING:
+            return
+        st.finished = True
+        st.vote.final(self.core.settings.recognition)
+        self._after_decision(tid, st, now, final=True)
+
+    def _after_decision(self, tid: int, st: TrackState, now: float, final: bool = False) -> None:
         core = self.core
         rec = core.settings.recognition
         d = st.vote.decision
@@ -289,35 +336,54 @@ class CameraWorker:
             st.alerts = []
             return
         key = (d.state, d.person_id)
+        state = d.state
+        if (state == ANALYZING and st.hits >= 2 and rules.entry_rule(core.settings.site_mode, self.zone) is not None
+                and now - st.first_seen >= core.settings.rules.unidentified_alert_seconds):
+            # In a closed zone nobody may stay unidentified: hiding the face must not keep someone off the record.
+            state = UNIDENTIFIED
         if d.state == UNKNOWN and not st.unknown_id:
             # The same unknown person gets one identity even if the tracker loses and finds them again.
             st.unknown_id = core.unknown_identity(self.id, st.best_vecs)
         person = core.people.get(d.person_id) if d.person_id else None
         if d.state == RECOGNIZED and person is not None:
             core.attendance_seen(person)
-        found = rules.evaluate(core.settings.site_mode, d.state, person, self.zone, now - st.first_seen,
+        found = rules.evaluate(core.settings.site_mode, state, person, self.zone, now - st.first_seen,
                                utcnow(), core.settings.rules.alert_unknown_everywhere)
-        left = self._journey(t, st, person, now)
+        left = False if final else self._journey(tid, st, person, now)
         st.alerts = found + [r for r, until in st.flags.items() if until > now and r not in found]
         fresh = [r for r in found if (r, d.person_id) not in st.alerted]
         st.alerted.update((r, d.person_id) for r in fresh)
         # One sighting is one event: the most serious rule it breaks, or else the plain "recognised" / "unknown".
         top = rules.most_serious(fresh)
-        if top is not None:
-            who = d.person_id if d.person_id else (f"u{st.unknown_id}" if st.unknown_id else f"t{t.id}")
+        if top is not None and st.alert_event is not None and st.alert_rule == rules.UNIDENTIFIED_RESTRICTED:
+            # The same sighting, now known better (a face showed after all): correct its event, do not add one.
+            core.update_event(st.alert_event, rule=top, person_id=d.person_id, score=d.score, snapshot=st.evidence())
+            st.alert_rule = top
+        elif top is not None:
+            who = d.person_id if d.person_id else (f"u{st.unknown_id}" if st.unknown_id else f"t{tid}")
             if core.cooldown_ok(("alert", top, who, self.id), rec.event_cooldown_seconds):
-                core.record_event("alert", self, t.id, d.person_id, d.score, rule=top, snapshot=st.snapshot)
+                st.alert_event = core.record_event("alert", self, tid, d.person_id, d.score, rule=top, snapshot=st.evidence())
+                st.alert_rule = top
+        elif (st.alert_rule == rules.UNIDENTIFIED_RESTRICTED and d.state == RECOGNIZED and d.person_id
+              and st.announced != key):
+            # Turned out to be someone allowed here: say who it was on the alert that was raised.
+            core.update_event(st.alert_event, person_id=d.person_id, score=d.score, snapshot=st.evidence())
         if d.state != ANALYZING and key != st.announced:
             st.announced = key
-            if top is not None or left:
-                pass  # already written as an alert
+            if top is not None or left or st.alert_event is not None:
+                pass  # already written as an alert: one sighting, one event
             elif d.state == RECOGNIZED:
                 if core.cooldown_ok(("rec", d.person_id, self.id), rec.event_cooldown_seconds):
-                    core.record_event("recognized", self, t.id, d.person_id, d.score, snapshot=st.snapshot)
-            elif core.cooldown_ok(("unknown", st.unknown_id, self.id), rec.event_cooldown_seconds):
-                core.record_event("unknown", self, t.id, None, d.score, snapshot=st.snapshot)
+                    core.record_event("recognized", self, tid, d.person_id, d.score, snapshot=st.evidence())
+            elif d.state == UNKNOWN:
+                if core.cooldown_ok(("unknown", st.unknown_id, self.id), rec.event_cooldown_seconds):
+                    core.record_event("unknown", self, tid, None, d.score, snapshot=st.evidence())
+            elif d.state == UNIDENTIFIED and st.glimpses and st.vote.peak < rec.accept_similarity - 0.04:
+                # Gone before a clear look: a face was seen and it looked like nobody enrolled. Keep the record.
+                if core.cooldown_ok(("unknown", f"t{tid}", self.id), rec.event_cooldown_seconds):
+                    core.record_event("unknown", self, tid, None, d.score, snapshot=st.evidence())
 
-    def _journey(self, t, st: TrackState, person, now: float) -> bool:
+    def _journey(self, tid: int, st: TrackState, person, now: float) -> bool:
         """Market: note where this visitor is, and alert when they leave without having been at a checkout."""
         core = self.core
         market, kind = core.settings.market, self.zone.kind
@@ -342,8 +408,8 @@ class CameraWorker:
         st.journey_at = now
         if core.visits.seen(who, kind, now, market.visit_minutes, core.has_checkout):
             st.flags[rules.EXIT_NO_CHECKOUT] = now + 15
-            core.record_event("alert", self, t.id, d.person_id if d.state == RECOGNIZED else None, d.score,
-                              rule=rules.EXIT_NO_CHECKOUT, snapshot=st.snapshot)
+            core.record_event("alert", self, tid, d.person_id if d.state == RECOGNIZED else None, d.score,
+                              rule=rules.EXIT_NO_CHECKOUT, snapshot=st.evidence())
             return True
         return False
 

@@ -55,6 +55,23 @@ def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return inter / (aa[:, None] + ab[None, :] - inter + 1e-9)
 
 
+def near_matrix(a: np.ndarray, b: np.ndarray, reach: float) -> np.ndarray:
+    """Cost for boxes that no longer overlap because the person moved fast between two frames.
+
+    Centre distance measured in body heights, divided by ``reach``; pairs of very different size
+    get a cost above 1 so they never match.
+    """
+    if len(a) == 0 or len(b) == 0:
+        return np.zeros((len(a), len(b)), np.float32)
+    ca, cb = (a[:, :2] + a[:, 2:]) / 2, (b[:, :2] + b[:, 2:]) / 2
+    ha, hb = np.maximum(a[:, 3] - a[:, 1], 1.0), np.maximum(b[:, 3] - b[:, 1], 1.0)
+    dist = np.linalg.norm(ca[:, None, :] - cb[None, :, :], axis=-1) / np.maximum(ha[:, None], hb[None, :])
+    ratio = hb[None, :] / ha[:, None]
+    cost = dist / reach
+    cost[(ratio < 0.6) | (ratio > 1.67)] = 9.0
+    return cost.astype(np.float32)
+
+
 def _assign(cost: np.ndarray, thresh: float):
     if cost.size == 0:
         return [], list(range(cost.shape[0])), list(range(cost.shape[1]))
@@ -91,11 +108,19 @@ class ByteTracker:
         self.tracks: list[Track] = []
         self._next = 1
 
+    # A person running past a slow camera can move a whole body width between two analysed frames;
+    # boxes that no longer overlap are then matched by distance (in body heights) instead.
+    REACH_ACTIVE = 1.5
+    REACH_LOST = 1.0
+    # A box this sure starts a visible track at once, so a fast passer-by is analysed from the first frame.
+    INSTANT = 0.75
+
     def update(self, boxes: np.ndarray, scores: np.ndarray, now: float) -> list[Track]:
         """Feed one frame's person boxes; returns the tracks visible in this frame."""
         hi = scores >= self.high
         lo = (~hi) & (scores >= self.low)
         d_hi, s_hi, d_lo, s_lo = boxes[hi], scores[hi], boxes[lo], scores[lo]
+        new_conf = max(self.low, self.high - 0.15)  # a blurred runner is often detected less surely
 
         for t in self.tracks:
             if t.lost:
@@ -111,25 +136,55 @@ class ByteTracker:
         m, ut, ud = _assign(cost, self.match_thresh)
         for ti, di in m:
             self._hit(confirmed[ti], d_hi[di], s_hi[di], now)
+        # 1b) what is left, by distance: fast movement
+        if ut and ud:
+            left_t = [confirmed[i] for i in ut]
+            reach = np.array([self.REACH_LOST if t.lost else self.REACH_ACTIVE for t in left_t], np.float32)
+            nb = np.array([t.box for t in left_t]).reshape(-1, 4)
+            cost = near_matrix(nb, d_hi[ud], 1.0) / reach[:, None]
+            mb, utb, udb = _assign(cost, 1.0)
+            for ti, di in mb:
+                self._hit(left_t[ti], d_hi[ud[di]], s_hi[ud[di]], now)
+            ut = [ut[i] for i in utb]
+            ud = [ud[j] for j in udb]
         # 2) low-confidence boxes only against tracks that were visible a moment ago
         rest = [confirmed[i] for i in ut if not confirmed[i].lost]
         still_lost = [confirmed[i] for i in ut if confirmed[i].lost]
         rb = np.array([t.box for t in rest]).reshape(-1, 4)
-        m2, ut2, _ = _assign(1 - iou_matrix(rb, d_lo), 0.5)
+        m2, ut2, ul2 = _assign(1 - iou_matrix(rb, d_lo), 0.5)
         for ti, di in m2:
             self._hit(rest[ti], d_lo[di], s_lo[di], now)
+        if ut2 and ul2:
+            rest2 = [rest[i] for i in ut2]
+            rb2 = np.array([t.box for t in rest2]).reshape(-1, 4)
+            m2b, ut2b, ul2b = _assign(near_matrix(rb2, d_lo[ul2], self.REACH_ACTIVE), 1.0)
+            for ti, di in m2b:
+                self._hit(rest2[ti], d_lo[ul2[di]], s_lo[ul2[di]], now)
+            ut2 = [ut2[i] for i in ut2b]
+            ul2 = [ul2[j] for j in ul2b]
         for i in ut2:
             rest[i].lost = True
-        # 3) brand-new tracks need a second consecutive high-confidence match
-        left = d_hi[ud], s_hi[ud]
+        # 3) brand-new tracks need a second match, unless the first box is very sure
+        mid = [j for j in ul2 if s_lo[j] >= new_conf]
+        cand_b = np.concatenate([d_hi[ud], d_lo[mid]]).reshape(-1, 4)
+        cand_s = np.concatenate([s_hi[ud], s_lo[mid]])
         ub = np.array([t.box for t in tentative]).reshape(-1, 4)
-        m3, ut3, ud3 = _assign(1 - iou_matrix(ub, left[0]), 0.7)
+        m3, ut3, ud3 = _assign(1 - iou_matrix(ub, cand_b), 0.7)
+        if ut3 and ud3:
+            tl = [tentative[i] for i in ut3]
+            tb3 = np.array([t.box for t in tl]).reshape(-1, 4)
+            m3b, ut3b, ud3b = _assign(near_matrix(tb3, cand_b[ud3], self.REACH_ACTIVE), 1.0)
+            m3 = m3 + [(ut3[ti], ud3[di]) for ti, di in m3b]
+            ut3 = [ut3[i] for i in ut3b]
+            ud3 = [ud3[j] for j in ud3b]
         for ti, di in m3:
-            self._hit(tentative[ti], left[0][di], left[1][di], now)
+            self._hit(tentative[ti], cand_b[di], cand_s[di], now)
             tentative[ti].confirmed = True
         dead = {id(tentative[i]) for i in ut3}
         for di in ud3:
-            self.tracks.append(Track(left[0][di], left[1][di], self.kf, self._next, now))
+            t = Track(cand_b[di], cand_s[di], self.kf, self._next, now)
+            t.confirmed = bool(cand_s[di] >= max(self.INSTANT, self.high + 0.2))
+            self.tracks.append(t)
             self._next += 1
         dead |= {id(t) for t in still_lost + [rest[i] for i in ut2]
                  if now - t.last_seen > self.lost_seconds}

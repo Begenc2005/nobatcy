@@ -4,7 +4,7 @@
 ;   Station   : console only, connects to a server
 #define AppVersion GetEnv("FR_VERSION")
 #if AppVersion == ""
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.6.1"
 #endif
 ; Build inputs (set by CI). FR_NVIDIA_DIR switches to the NVIDIA build: CUDA, cuDNN and TensorRT are added.
 #define EngineDir GetEnv("FR_ENGINE_DIR")

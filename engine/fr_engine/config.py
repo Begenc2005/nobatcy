@@ -69,6 +69,8 @@ class RecognitionSettings(BaseModel):
 
 class RuleSettings(BaseModel):
     alert_unknown_everywhere: bool = False
+    # In a restricted zone, someone who could not be identified within this many seconds raises an alert.
+    unidentified_alert_seconds: float = Field(3.0, ge=0.5, le=60)
     alert_sound: bool = True
 
 

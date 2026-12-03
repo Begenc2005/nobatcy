@@ -121,6 +121,12 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
             </div>
             <Switch label={t("set.alert_sound")} checked={s.rules.alert_sound} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_sound: v } })} />
             <Switch label={t("set.alert_unknown")} checked={s.rules.alert_unknown_everywhere} disabled={!edit} onChange={(v) => save({ ...s, rules: { ...s.rules, alert_unknown_everywhere: v } })} />
+            <Field label={t("set.unidentified_seconds")}>
+              <input className="input mono" type="number" min={0.5} max={60} step={0.5} disabled={!edit} value={s.rules.unidentified_alert_seconds ?? 3}
+                onChange={(e) => setS({ ...s, rules: { ...s.rules, unidentified_alert_seconds: Math.min(60, Math.max(0.5, Number(e.target.value) || 3)) } })}
+                onBlur={() => edit && save(s)} />
+              <span className="tiny mute">{t("set.unidentified_hint")}</span>
+            </Field>
             <Field label={t("set.retention")}>
               <input className="input mono" type="number" min={1} max={3650} disabled={!edit} value={s.storage?.retention_days ?? 30}
                 onChange={(e) => setS({ ...s, storage: { retention_days: Number(e.target.value) || 30 } })}

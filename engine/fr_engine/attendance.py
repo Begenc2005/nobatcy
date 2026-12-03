@@ -181,10 +181,13 @@ def summarize(month: str, shift: ShiftInfo | None, records: dict[str, object], n
             break
         row = compute_day(d, shift, records.get(d.isoformat()), now, since)
         s.days.append(row)
-        s.worked += row.worked
+        if not row.pending:
+            # Today's shift is still going: its hours join the totals when it ends. Counting them now
+            # made "worked" larger than "expected minus missing plus overtime" in the middle of a day.
+            s.worked += row.worked
+            s.overtime += row.overtime
         s.expected += row.expected
         s.missing += row.missing
-        s.overtime += row.overtime
         if row.late:
             s.late_days += 1
             s.late_min += row.late

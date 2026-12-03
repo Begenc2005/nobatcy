@@ -5,6 +5,12 @@ Outcomes:
                and the best candidate beats the runner-up by the margin
   unknown    - plenty of good frames and even the best similarity stays low
   analyzing  - not enough evidence yet; the system waits instead of guessing
+  unidentified - only when a track ends (or stays too long in a restricted zone) still undecided:
+               the face was never seen clearly enough to say who it was
+
+When a person leaves the view before the normal rules could decide (someone running past, or
+showing the face for a moment and hiding it), ``final`` decides from whatever was seen, so that
+nobody passes without a record.
 """
 from __future__ import annotations
 
@@ -14,7 +20,7 @@ from dataclasses import dataclass
 from .config import RecognitionSettings
 from .gallery import Match
 
-ANALYZING, RECOGNIZED, UNKNOWN = "analyzing", "recognized", "unknown"
+ANALYZING, RECOGNIZED, UNKNOWN, UNIDENTIFIED = "analyzing", "recognized", "unknown", "unidentified"
 
 
 @dataclass
@@ -37,6 +43,8 @@ class TrackVote:
         self.decision = Decision()
         self.last_analysis = 0.0
         self.contradictions = 0
+        self.best_id: int | None = None
+        self.peak = 0.0
 
     def add(self, quality: float, match: Match, cfg: RecognitionSettings | None = None) -> bool:
         """Record one good frame. Returns True when the earlier evidence was thrown away."""
@@ -76,12 +84,38 @@ class TrackVote:
         best_id, best = ranked[0] if ranked else (None, 0.0)
         second = ranked[1][1] if len(ranked) > 1 else 0.0
         peak = max(s for _, _, s in self.obs)
+        self.best_id, self.peak = best_id, float(peak)
         d = Decision(ANALYZING, None, float(best), float(best - second), n)
         if (best_id is not None and n >= cfg.min_good_frames and best >= cfg.accept_similarity
                 and best - second >= cfg.margin):
             d.state, d.person_id = RECOGNIZED, best_id
         elif n >= cfg.unknown_frames and peak < cfg.unknown_similarity:
             d.state = UNKNOWN
+        elif n >= 2 * cfg.unknown_frames and best < cfg.accept_similarity - 0.04:
+            # Plenty of good frames and still no one it clearly is: somewhat like someone enrolled is not enough.
+            d.state = UNKNOWN
+        self.decision = d
+        return d
+
+    def final(self, cfg: RecognitionSettings) -> Decision:
+        """Decide when the person has left the view, from whatever was seen.
+
+        Fewer frames than usual are allowed, so a name then needs a clearly higher similarity.
+        A face that looks a bit like someone enrolled but not enough is "unidentified", not
+        "unknown": it may be that person, seen badly.
+        """
+        d = self.decide(cfg)
+        if d.state != ANALYZING:
+            return d
+        if d.frames == 0:
+            d = Decision(UNIDENTIFIED)
+        elif (self.best_id is not None and d.score >= cfg.accept_similarity + (0.08 if d.frames < cfg.min_good_frames else 0.0)
+              and d.margin >= cfg.margin):
+            d.state, d.person_id = RECOGNIZED, self.best_id
+        elif self.peak < cfg.accept_similarity - 0.04:
+            d.state = UNKNOWN
+        else:
+            d.state = UNIDENTIFIED
         self.decision = d
         return d
 

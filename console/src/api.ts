@@ -46,7 +46,7 @@ export interface Settings {
     unknown_frames: number; unknown_similarity: number; recheck_seconds: number; fusion_lvface: number;
     event_cooldown_seconds: number; liveness_on_enroll: boolean; liveness_min: number; lookalike_similarity: number;
   };
-  rules: { alert_unknown_everywhere: boolean; alert_sound: boolean };
+  rules: { alert_unknown_everywhere: boolean; alert_sound: boolean; unidentified_alert_seconds?: number };
   storage: { retention_days: number };
   market: { exit_rule: boolean; visit_minutes: number; gesture: boolean; gesture_sensitivity: string };
   passport: { serial_port: string; serial_baud: number; watch_folder: string };
