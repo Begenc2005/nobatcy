@@ -38,7 +38,7 @@ def setup(client):
 
 def test_setup_only_once_and_login(client):
     t = setup(client)
-    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.6.1", "site_mode": "market",
+    assert client.get("/api/bootstrap").json() == {"needs_setup": False, "version": "0.6.2", "site_mode": "market",
                                                    "license": "valid", "license_mode": "any"}
     assert client.post("/api/setup", json={"username": "again", "password": "password-123"}).status_code == 409
     assert client.post("/api/login", json={"username": "owner", "password": "wrong-pass"}).status_code == 401
@@ -344,3 +344,18 @@ def test_bank_site(client):
     assert client.post("/api/zones", json={"name": "Till", "kind": "checkout"}, headers=h).status_code == 422
     assert client.post("/api/persons", json={"full_name": "Guard", "category": "security"}, headers=h).status_code == 200
     assert client.post("/api/persons", json={"full_name": "Guest", "category": "guest"}, headers=h).status_code == 422
+
+
+def test_starting_with_windows_can_be_turned_off(client, tmp_path):
+    from fr_engine.__main__ import AUTOSTART_OFF, main
+
+    c, tokens = client, setup(client)
+    assert c.get("/api/system/autostart", headers=auth(tokens["admin"])).status_code == 403
+    root = auth(tokens["superadmin"])
+    assert c.get("/api/system/autostart", headers=root).json() == {"enabled": True}
+    assert c.put("/api/system/autostart", json={"enabled": False}, headers=root).json() == {"enabled": False}
+    assert (tmp_path / AUTOSTART_OFF).exists()
+    # Windows' start-up entry passes --autostart: the engine leaves at once instead of serving
+    assert main(["--data", str(tmp_path), "--models", str(tmp_path / "models"), "serve", "--autostart"]) == 0
+    assert c.put("/api/system/autostart", json={"enabled": True}, headers=root).json() == {"enabled": True}
+    assert not (tmp_path / AUTOSTART_OFF).exists()

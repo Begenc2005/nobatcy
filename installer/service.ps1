@@ -24,7 +24,7 @@ if ($Action -eq "install") {
   if ($Mode -eq "server") {
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 `
       -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-    $taskAction = New-ScheduledTaskAction -Execute $Exe -Argument "serve --host 0.0.0.0 --port 8750"
+    $taskAction = New-ScheduledTaskAction -Execute $Exe -Argument "serve --host 0.0.0.0 --port 8750 --autostart"
     $taskTrigger = New-ScheduledTaskTrigger -AtStartup
     Register-ScheduledTask -TaskName $Task -Action $taskAction -Trigger $taskTrigger -Settings $settings `
       -User "SYSTEM" -RunLevel Highest -Force
@@ -32,7 +32,7 @@ if ($Action -eq "install") {
     Start-ScheduledTask -TaskName $Task
   }
   else {
-    Set-ItemProperty -Path $RunKey -Name $Task -Value "`"$Exe`" serve --host 127.0.0.1 --port 8750"
+    Set-ItemProperty -Path $RunKey -Name $Task -Value "`"$Exe`" serve --host 127.0.0.1 --port 8750 --autostart"
     Start-Process -FilePath $Exe -ArgumentList "serve", "--host", "127.0.0.1", "--port", "8750" -WindowStyle Hidden
   }
 }

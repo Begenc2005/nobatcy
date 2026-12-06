@@ -292,6 +292,32 @@ def create_app(core: Core, ui_dir: Path | None = None) -> FastAPI:
     def me(user: User = Depends(viewer)):
         return user_out(user)
 
+    @app.get("/api/system/autostart")
+    def autostart_get(user: User = Depends(superadmin)):
+        from .__main__ import AUTOSTART_OFF
+
+        return {"enabled": not (core.paths.data_dir / AUTOSTART_OFF).exists()}
+
+    @app.put("/api/system/autostart")
+    def autostart_set(body: dict, user: User = Depends(superadmin), db=Depends(db_dep)):
+        """Whether Windows starts the engine (and with it the cameras) when the computer starts.
+
+        Off: Windows still runs its start-up entry, but the engine leaves at once; opening the
+        console starts it. A flag file is used because the start-up entry needs administrator
+        rights to change, and the engine runs without them.
+        """
+        from .__main__ import AUTOSTART_OFF
+
+        flag = core.paths.data_dir / AUTOSTART_OFF
+        on = bool(body.get("enabled", True))
+        if on:
+            flag.unlink(missing_ok=True)
+        else:
+            flag.write_text("Nobatçy: do not start the engine with Windows\n", encoding="utf-8")
+        audit(db, user, "system.autostart", "on" if on else "off")
+        db.commit()
+        return {"enabled": on}
+
     @app.post("/api/system/shutdown")
     def system_shutdown(body: dict, request: Request, user: User = Depends(superadmin), db=Depends(db_dep)):
         """Stop the engine: cameras are released and nothing runs until it is started again.

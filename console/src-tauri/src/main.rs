@@ -38,19 +38,36 @@ fn local_engine() -> bool {
     engine_exe().is_some()
 }
 
+/// Starting with Windows was turned off in Settings (the engine then leaves when Windows starts it).
+fn autostart_off() -> bool {
+    let base = std::env::var("PROGRAMDATA").unwrap_or_else(|_| String::from("C:\\ProgramData"));
+    PathBuf::from(base).join("FaceRecognition").join("autostart-off").exists()
+}
+
 /// Start the engine of this computer: the server's scheduled task if there is one, otherwise the engine itself.
+/// With starting-with-Windows turned off the task would leave at once, so the engine is started directly.
 #[tauri::command]
 fn start_engine() -> Result<String, String> {
+    let mut host = "127.0.0.1";
     if cfg!(windows) {
-        if let Ok(st) = quiet(Command::new("schtasks").args(["/Run", "/TN", "FaceRecognitionEngine"])).status() {
-            if st.success() {
-                return Ok("task".into());
+        let task = quiet(Command::new("schtasks").args(["/Query", "/TN", "FaceRecognitionEngine"]))
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false);
+        if task && !autostart_off() {
+            if let Ok(st) = quiet(Command::new("schtasks").args(["/Run", "/TN", "FaceRecognitionEngine"])).status() {
+                if st.success() {
+                    return Ok("task".into());
+                }
             }
+        }
+        if task {
+            host = "0.0.0.0"; // the server: stations on the network must still reach it
         }
     }
     let exe = engine_exe().ok_or("engine_missing")?;
     let mut cmd = Command::new(exe);
-    cmd.args(["serve", "--host", "127.0.0.1", "--port", "8750"]);
+    cmd.args(["serve", "--host", host, "--port", "8750"]);
     #[cfg(windows)]
     cmd.creation_flags(NO_WINDOW | DETACHED);
     cmd.spawn().map_err(|e| e.to_string())?;

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, imageUrl, type Role, type Settings, type User } from "./api";
 import type { Lang } from "./i18n";
@@ -94,18 +94,26 @@ export function Seg<T extends string>({ value, options, onChange, nav, label }: 
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: 0, w: 0, y: 0, h: 0 });
-  useLayoutEffect(() => {
+  const measure = useCallback(() => {
     const el = ref.current?.querySelector<HTMLElement>('[data-on="1"]');
-    if (el) setPos({ x: el.offsetLeft, w: el.offsetWidth, y: el.offsetTop, h: el.offsetHeight });
-  }, [value, options.length, options.map((o) => String(o.value)).join("|")]);
-  useEffect(() => {
-    const onResize = () => {
-      const el = ref.current?.querySelector<HTMLElement>('[data-on="1"]');
-      if (el) setPos({ x: el.offsetLeft, w: el.offsetWidth, y: el.offsetTop, h: el.offsetHeight });
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    if (!el) return;
+    const next = { x: el.offsetLeft, w: el.offsetWidth, y: el.offsetTop, h: el.offsetHeight };
+    setPos((p) => (p.x === next.x && p.w === next.w && p.y === next.y && p.h === next.h ? p : next));
   }, []);
+  const labels = options.map((o) => String(o.value)).join("|");
+  useLayoutEffect(measure, [value, labels, measure]);
+  useEffect(() => {
+    // The labels change width with the language (and when the font arrives), which moves the chosen
+    // option without changing it: watch every option's size, not only the window's.
+    const box = ref.current;
+    if (!box) return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(box);
+    box.querySelectorAll<HTMLElement>("button, a, [data-on]").forEach((b) => ro.observe(b));
+    window.addEventListener("resize", measure);
+    void document.fonts?.ready.then(measure);
+    return () => { ro.disconnect(); window.removeEventListener("resize", measure); };
+  }, [labels, measure]);
   return (
     <div className="seg" ref={ref} role={nav ? "navigation" : "group"} aria-label={label}>
       <span className="bubble" style={{ transform: `translate(${pos.x}px, ${pos.y - 4}px)`, width: pos.w, height: pos.h || undefined, opacity: pos.w ? 1 : 0 }} />

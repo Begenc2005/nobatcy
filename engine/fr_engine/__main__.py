@@ -106,6 +106,9 @@ def selftest(paths: Paths, profile: str = "auto", runs: int = 5) -> dict:
     return out
 
 
+AUTOSTART_OFF = "autostart-off"  # in the data folder: Windows must not start the engine
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fr-engine")
     ap.add_argument("--data", help="data directory (database, keys, caches)")
@@ -116,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--port", type=int, default=int(os.environ.get("FR_PORT", "8750")))
     s.add_argument("--ui", help="folder with the built console to serve at /")
     s.add_argument("--no-tls", action="store_true", help="plain HTTP (only behind a proxy that adds HTTPS itself)")
+    s.add_argument("--autostart", action="store_true",
+                   help="started by Windows at sign-in or boot: does nothing when starting with Windows is turned off")
     lc = sub.add_parser("license", help="show this computer's machine code and the licence state")
     lc.add_argument("--install", metavar="FILE_OR_TEXT", help="install a licence file or licence text")
     ti = sub.add_parser("tls-init", help="make the HTTPS certificate if there is none yet")
@@ -264,6 +269,11 @@ def main(argv: list[str] | None = None) -> int:
             db.execute(delete(Session).where(Session.user_id == u.id))
             db.commit()
         print("Password updated.")
+        return 0
+
+    if args.autostart and (paths.data_dir / AUTOSTART_OFF).exists():
+        # Turned off in Settings: Windows still starts us, we leave at once. The console starts us when opened.
+        logging.getLogger("fr").info("starting with Windows is turned off; exiting")
         return 0
 
     import threading

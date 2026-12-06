@@ -125,6 +125,7 @@ const AUDIT: Record<string, [string, string, string]> = {
   "attendance.edit": ["Edited attendance", "Devamı düzeltti", "Gatnawy düzetdi"],
   "attendance.reset": ["Reset attendance", "Devamı sıfırladı", "Gatnawy yzyna gaýtardy"],
   "settings.update": ["Changed settings", "Ayarları değiştirdi", "Sazlamalary üýtgetdi"],
+  "system.autostart": ["Changed starting with Windows", "Windows ile başlatmayı değiştirdi", "Windows bilen başlamagy üýtgetdi"],
   "system.shutdown": ["Stopped the engine", "Motoru durdurdu", "Hereketlendirijini saklady"],
   "system.shutdown_refused": ["Wrong password to stop the engine", "Motoru durdurmak için yanlış şifre", "Hereketlendirijini saklamak üçin nädogry açar söz"],
 };

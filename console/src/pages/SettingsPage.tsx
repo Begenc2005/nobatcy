@@ -41,6 +41,10 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
   useEffect(() => { if (edit) api<Settings>("/api/settings/defaults").then(setDefaults).catch(() => undefined); }, [edit]);
   const [tls, setTls] = useState<{ enabled: boolean; fingerprint?: string } | null>(null);
   useEffect(() => { api<{ enabled: boolean; fingerprint?: string }>("/api/tls").then(setTls).catch(() => undefined); }, []);
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (user.role === "superadmin") api<{ enabled: boolean }>("/api/system/autostart").then((r) => setAutostart(r.enabled)).catch(() => undefined);
+  }, [user.role]);
   const [s, setS] = useState<Settings | null>(settings);
   const [eng, setEng] = useState<EngineInfo | null>(null);
   const [pairs, setPairs] = useState<{ a: number; a_name: string; b: number; b_name: string; similarity: number }[] | null>(null);
@@ -242,6 +246,18 @@ export default function SettingsPage({ theme, setTheme, setLang, onServerChange 
 
       {tab === "engine" && s && edit && (
         <div className="col stagger" style={{ gap: 16 }}>
+          {user.role === "superadmin" && autostart !== null && (
+            <section className="glass panel col">
+              <h2 style={{ fontSize: 18 }}>{t("set.autostart_title")}</h2>
+              <Switch label={t("set.autostart")} checked={autostart} onChange={(v) => {
+                setAutostart(v);
+                api<{ enabled: boolean }>("/api/system/autostart", { method: "PUT", json: { enabled: v } })
+                  .then((r) => { setAutostart(r.enabled); toast(t("set.saved")); })
+                  .catch((e) => { setAutostart(!v); toast(errorText(e, t), "alert"); });
+              }} />
+              <span className="tiny mute">{t("set.autostart_hint")}</span>
+            </section>
+          )}
           <section className="glass panel col">
             <div className="row between wrap">
               <h2 style={{ fontSize: 18 }}>{t("eng.profile")}</h2>
