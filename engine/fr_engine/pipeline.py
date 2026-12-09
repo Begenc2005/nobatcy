@@ -360,7 +360,9 @@ class CameraWorker:
             core.update_event(st.alert_event, rule=top, person_id=d.person_id, score=d.score, snapshot=st.evidence())
             st.alert_rule = top
         elif top is not None:
-            who = d.person_id if d.person_id else (f"u{st.unknown_id}" if st.unknown_id else f"t{tid}")
+            # Someone not yet identified is one "anonymous" per camera: a track that breaks up (bad light,
+            # people crossing) must not turn one intruder into a new alert every few seconds.
+            who = d.person_id if d.person_id else (f"u{st.unknown_id}" if st.unknown_id else "anon")
             if core.cooldown_ok(("alert", top, who, self.id), rec.event_cooldown_seconds):
                 st.alert_event = core.record_event("alert", self, tid, d.person_id, d.score, rule=top, snapshot=st.evidence())
                 st.alert_rule = top
@@ -380,7 +382,7 @@ class CameraWorker:
                     core.record_event("unknown", self, tid, None, d.score, snapshot=st.evidence())
             elif d.state == UNIDENTIFIED and st.glimpses and st.vote.peak < rec.accept_similarity - 0.04:
                 # Gone before a clear look: a face was seen and it looked like nobody enrolled. Keep the record.
-                if core.cooldown_ok(("unknown", f"t{tid}", self.id), rec.event_cooldown_seconds):
+                if core.cooldown_ok(("unknown", "anon", self.id), rec.event_cooldown_seconds):
                     core.record_event("unknown", self, tid, None, d.score, snapshot=st.evidence())
 
     def _journey(self, tid: int, st: TrackState, person, now: float) -> bool:

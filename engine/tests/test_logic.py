@@ -499,3 +499,14 @@ def test_single_frame_false_detection_is_not_recorded():
     w = _worker(core, rules.ZoneInfo(5, "Vault", True, kind="vault"))
     w._finish(9, TrackState(first_seen=0.0, hits=1, body_snap=b"x"), 1.0)
     assert core.events == []
+
+
+def test_a_track_that_breaks_up_does_not_repeat_the_alert():
+    from fr_engine.pipeline import TrackState
+    core = _FakeCore()
+    seen = set()
+    core.cooldown_ok = lambda key, _s: not (key in seen or seen.add(key))
+    w = _worker(core, rules.ZoneInfo(5, "Vault", True, kind="vault"))
+    for tid in (3, 4, 5):  # the same intruder, lost and found again under new track numbers
+        w._after_decision(tid, TrackState(first_seen=0.0, hits=5, body_snap=b"x"), 4.0)
+    assert len(core.events) == 1

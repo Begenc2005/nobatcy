@@ -10,7 +10,7 @@ import Live from "./pages/Live";
 import People from "./pages/People";
 import SettingsPage from "./pages/SettingsPage";
 import Staff from "./pages/Staff";
-import { AppCtx, beep, Field, Icon, Logo, Seg, type Ctx, Modal } from "./ui";
+import { AppCtx, beep, Field, Icon, Logo, type Ctx, Modal } from "./ui";
 
 const RANK: Record<Role, number> = { viewer: 1, admin: 2, superadmin: 3 };
 type Toast = { id: number; text: string; kind: "info" | "alert" };
@@ -162,127 +162,151 @@ export default function App() {
   return (
     <AppCtx.Provider value={ctx}>
       <div className="app" onClick={() => menu && setMenu("")}>
-        <header className="topbar glass">
-          <div className="brand"><Logo size={44} />Nobatçy</div>
-          <Seg nav label="Main" value={current} onChange={(p) => ctx.go(p)}
-            options={tabs.map((p) => ({ value: p, label: t(`nav.${p}`) }))} />
-          <div className="row" style={{ gap: 8 }}>
-            <div style={{ position: "relative" }}>
-              <button className="btn round" aria-haspopup="menu" aria-expanded={menu === "lang"}
-                onClick={(e) => { e.stopPropagation(); setMenu(menu === "lang" ? "" : "lang"); }}>
-                <Icon name="globe" size={18} />{lang.toUpperCase()}
+        <aside className="side" aria-label={t("nav.menu")}>
+          <div className="brand"><Logo size={38} /><span>Nobatçy<small>{t(`mode.${settings?.site_mode ?? "hotel"}`)}</small></span></div>
+          <div className="nav-label">{t("nav.menu")}</div>
+          <nav className="nav">
+            {tabs.map((p) => (
+              <button key={p} aria-current={p === current ? "page" : undefined} title={t(`nav.${p}`)} onClick={() => ctx.go(p)}>
+                <Icon name={p} size={19} /><span>{t(`nav.${p}`)}</span>
+                {p === "events" && (stats?.alerts_today ?? 0) > 0 && <b className="badge">{Math.min(99, stats?.alerts_today ?? 0)}</b>}
               </button>
-              {menu === "lang" && (
-                <div className="menu glass pop" role="menu">
-                  {LANGS.map((l) => (
-                    <button key={l} role="menuitemradio" aria-checked={l === lang} onClick={() => setLangState(l)}>{LANG_NAMES[l]}</button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <button className="btn icon" aria-label={theme === "dark" ? t("set.light") : t("set.dark")}
-              onClick={() => setThemeState(theme === "dark" ? "light" : "dark")}>
-              <Icon name={theme === "dark" ? "sun" : "moon"} />
-            </button>
-            {user.role === "superadmin" && (
-              <button className="btn icon" aria-label={t("power.title")} title={t("power.title")} onClick={() => setPower(true)}>
-                <Icon name="power" />
-              </button>
-            )}
+            ))}
+          </nav>
+          <div className="side-foot">
             <div style={{ position: "relative" }}>
-              <button className="btn round" aria-haspopup="menu" aria-expanded={menu === "user"} style={{ paddingLeft: 6 }}
+              <button className="me" aria-haspopup="menu" aria-expanded={menu === "user"}
                 onClick={(e) => { e.stopPropagation(); setMenu(menu === "user" ? "" : "user"); }}>
-                <span className="chip" style={{ width: 32, height: 32, padding: 0, justifyContent: "center" }}>
-                  {(user.display_name || user.username).slice(0, 2).toUpperCase()}
-                </span>
-                {t(`role.${user.role}`)}
+                <span className="av">{(user.display_name || user.username).slice(0, 2).toUpperCase()}</span>
+                <div className="grow"><b className="ellipsis">{user.display_name || user.username}</b><span>{t(`role.${user.role}`)}</span></div>
               </button>
               {menu === "user" && (
-                <div className="menu glass pop" role="menu">
-                  <div className="small mute" style={{ padding: "8px 14px" }}>{user.display_name}<br />@{user.username}</div>
+                <div className="menu pop" role="menu">
+                  <div className="small mute" style={{ padding: "8px 12px" }}>{user.display_name}<br />@{user.username}</div>
                   <button role="menuitem" onClick={logout}><span className="row"><Icon name="out" size={18} />{t("auth.logout")}</span></button>
                 </div>
               )}
             </div>
           </div>
-        </header>
+        </aside>
 
-        {power && (
-          <PowerDialog t={t} onClose={() => setPower(false)} onStopped={() => { stoppedRef.current = true; setLink("stopped"); }} />
-        )}
-        {link === "stopped" && (
-          <div className="glass panel pop row wrap" role="alert" style={{ padding: "14px 20px", gap: 14 }}>
-            <Icon name="power" />
-            <div className="col grow" style={{ gap: 2 }}>
-              <b className="small">{t("link.stopped")}</b>
-              <span className="tiny mute">{t(isDesktop() && parseAddress(getServer())?.loopback ? "link.stopped_hint" : "link.stopped_remote")}</span>
+        <div className="main">
+          <header className="topbar">
+            <div className="col" style={{ gap: 1 }}>
+              <span className="crumb"><Icon name={current} size={15} />Nobatçy</span>
+              <h1>{t(`nav.${current}`)}</h1>
             </div>
-            {isDesktop() && parseAddress(getServer())?.loopback && (
-              <button className="btn primary" onClick={() => {
-                stoppedRef.current = false; lastStart.current = Date.now(); setLink("starting");
-                startEngine().catch(() => setLink("lost"));
-              }}><Icon name="power" size={18} />{t("link.start")}</button>
-            )}
-          </div>
-        )}
-        {link !== "ok" && link !== "stopped" && (
-          <div className="glass panel pop row" role="alert" style={{ padding: "14px 20px", gap: 14 }}>
-            <span className="spinner" style={{ color: "var(--signal)" }} />
-            <div className="col grow" style={{ gap: 2 }}>
-              <b className="small">{t(link === "starting" ? "link.starting" : "link.lost")}</b>
-              <span className="tiny mute">{t(link === "starting" ? "link.starting_hint" : "link.lost_hint")}</span>
-            </div>
-          </div>
-        )}
-        {link === "ok" && engineState?.state === "loading" && (
-          <div className="glass panel pop row" role="status" style={{ padding: "14px 20px", gap: 14 }}>
-            <span className="dot wait" />
-            <div className="col grow" style={{ gap: 2 }}>
-              <b className="small">
-                {engineState.reembed.running && engineState.reembed.total > 0
-                  ? t("eng.reembed", { done: engineState.reembed.done, total: engineState.reembed.total }) : t("eng.loading")}
-              </b>
-              <span className="tiny mute">{t("eng.loading_hint")}</span>
-            </div>
-          </div>
-        )}
-
-        {lic && (lic.state === "expired" || lic.warn) && (
-          <div className="glass panel row wrap" role="alert" style={{ padding: "14px 20px", gap: 14 }}>
-            <Icon name="alert" />
-            <b className="small grow" style={{ color: lic.state === "expired" ? "var(--danger)" : undefined }}>
-              {lic.state === "expired" ? t("lic.banner_expired") : t("lic.banner_warn", { n: lic.days_left ?? 0 })}
-            </b>
-            {user.role === "superadmin" && (
-              <button className="btn" onClick={() => { try { sessionStorage.setItem("fr.tab", "license"); } catch { /* opens on the first tab */ } ctx.go("settings", { tab: "license", at: Date.now() }); }}>
-                {t("lic.renew")}
+            <div className="top-tools">
+              <span className="status-pill" role="status">
+                <span className={`dot ${link === "ok" && engineState?.state !== "loading" ? "on" : link === "stopped" || link === "lost" ? "off" : "wait"}`} />
+                <b>{t(link === "ok" ? (engineState?.state === "loading" ? "hdr.loading" : "hdr.running") : link === "stopped" ? "hdr.stopped" : link === "starting" ? "hdr.starting" : "hdr.lost")}</b>
+                {link === "ok" && stats && <span className="mono">· {stats.cameras_online}/{stats.cameras_total} {t("hdr.cams")}</span>}
+              </span>
+              <Clock lang={lang} />
+              <span className="vsep" />
+              <div style={{ position: "relative" }}>
+                <button className="btn ghost" aria-haspopup="menu" aria-expanded={menu === "lang"}
+                  onClick={(e) => { e.stopPropagation(); setMenu(menu === "lang" ? "" : "lang"); }}>
+                  <Icon name="globe" size={18} />{lang.toUpperCase()}
+                </button>
+                {menu === "lang" && (
+                  <div className="menu pop" role="menu">
+                    {LANGS.map((l) => (
+                      <button key={l} role="menuitemradio" aria-checked={l === lang} onClick={() => setLangState(l)}>{LANG_NAMES[l]}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button className="btn ghost icon" aria-label={theme === "dark" ? t("set.light") : t("set.dark")} title={theme === "dark" ? t("set.light") : t("set.dark")}
+                onClick={() => setThemeState(theme === "dark" ? "light" : "dark")}>
+                <Icon name={theme === "dark" ? "sun" : "moon"} />
               </button>
-            )}
-          </div>
-        )}
-        {passport && (
-          <div className="glass panel pop row wrap" role="status" style={{ padding: "14px 20px", gap: 14 }}>
-            <Icon name="passport" />
-            <div className="col grow" style={{ gap: 2 }}>
-              <b className="small">{t("pass.arrived", { name: passport.full_name || "?" })}</b>
-              <span className="tiny mute mono">{[passport.doc_number, passport.nationality, passport.birth_date].filter(Boolean).join(" · ")}</span>
+              {user.role === "superadmin" && (
+                <button className="btn ghost icon" aria-label={t("power.title")} title={t("power.title")} onClick={() => setPower(true)}>
+                  <Icon name="power" />
+                </button>
+              )}
             </div>
-            {!passport.valid && <span className="chip warn">{t("people.mrz_bad")}</span>}
-            <button className="btn primary" onClick={() => { ctx.go("people", { create: "passport", read: passport }); setPassport(null); }}>
-              <Icon name="plus" size={18} />{t("pass.new_person")}
-            </button>
-            <button className="btn" onClick={() => setPassport(null)}>{t("pass.dismiss")}</button>
+          </header>
+
+          {power && (
+            <PowerDialog t={t} onClose={() => setPower(false)} onStopped={() => { stoppedRef.current = true; setLink("stopped"); }} />
+          )}
+          <div className="content">
+            {link === "stopped" && (
+              <div className="banner danger pop" role="alert">
+                <Icon name="power" />
+                <div className="col grow" style={{ gap: 2 }}>
+                  <b className="small">{t("link.stopped")}</b>
+                  <span className="tiny mute">{t(isDesktop() && parseAddress(getServer())?.loopback ? "link.stopped_hint" : "link.stopped_remote")}</span>
+                </div>
+                {isDesktop() && parseAddress(getServer())?.loopback && (
+                  <button className="btn primary" onClick={() => {
+                    stoppedRef.current = false; lastStart.current = Date.now(); setLink("starting");
+                    startEngine().catch(() => setLink("lost"));
+                  }}><Icon name="power" size={18} />{t("link.start")}</button>
+                )}
+              </div>
+            )}
+            {link !== "ok" && link !== "stopped" && (
+              <div className="banner warn pop" role="alert">
+                <span className="spinner" style={{ color: "var(--signal)" }} />
+                <div className="col grow" style={{ gap: 2 }}>
+                  <b className="small">{t(link === "starting" ? "link.starting" : "link.lost")}</b>
+                  <span className="tiny mute">{t(link === "starting" ? "link.starting_hint" : "link.lost_hint")}</span>
+                </div>
+              </div>
+            )}
+            {link === "ok" && engineState?.state === "loading" && (
+              <div className="banner warn pop" role="status">
+                <span className="dot wait" />
+                <div className="col grow" style={{ gap: 2 }}>
+                  <b className="small">
+                    {engineState.reembed.running && engineState.reembed.total > 0
+                      ? t("eng.reembed", { done: engineState.reembed.done, total: engineState.reembed.total }) : t("eng.loading")}
+                  </b>
+                  <span className="tiny mute">{t("eng.loading_hint")}</span>
+                </div>
+              </div>
+            )}
+            {lic && (lic.state === "expired" || lic.warn) && (
+              <div className={`banner ${lic.state === "expired" ? "danger" : "warn"}`} role="alert">
+                <Icon name="alert" />
+                <b className="small grow">
+                  {lic.state === "expired" ? t("lic.banner_expired") : t("lic.banner_warn", { n: lic.days_left ?? 0 })}
+                </b>
+                {user.role === "superadmin" && (
+                  <button className="btn" onClick={() => { try { sessionStorage.setItem("fr.tab", "license"); } catch { /* opens on the first tab */ } ctx.go("settings", { tab: "license", at: Date.now() }); }}>
+                    {t("lic.renew")}
+                  </button>
+                )}
+              </div>
+            )}
+            {passport && (
+              <div className="banner pop" role="status">
+                <Icon name="passport" />
+                <div className="col grow" style={{ gap: 2 }}>
+                  <b className="small">{t("pass.arrived", { name: passport.full_name || "?" })}</b>
+                  <span className="tiny mute mono">{[passport.doc_number, passport.nationality, passport.birth_date].filter(Boolean).join(" · ")}</span>
+                </div>
+                {!passport.valid && <span className="chip warn">{t("people.mrz_bad")}</span>}
+                <button className="btn primary" onClick={() => { ctx.go("people", { create: "passport", read: passport }); setPassport(null); }}>
+                  <Icon name="plus" size={18} />{t("pass.new_person")}
+                </button>
+                <button className="btn" onClick={() => setPassport(null)}>{t("pass.dismiss")}</button>
+              </div>
+            )}
+            <main key={current} className="page">
+              {current === "live" && <Live stats={stats} events={lastEvents} />}
+              {current === "people" && <People arg={pageArg} />}
+              {current === "cameras" && <Cameras />}
+              {current === "events" && <Events fresh={lastEvents[0]?.id ?? 0} />}
+              {current === "accounts" && <Accounts />}
+              {current === "staff" && <Staff />}
+              {current === "settings" && <SettingsPage theme={theme} setTheme={setThemeState} setLang={setLangState} onServerChange={logout} />}
+            </main>
           </div>
-        )}
-        <main key={current} className="page">
-          {current === "live" && <Live stats={stats} events={lastEvents} />}
-          {current === "people" && <People arg={pageArg} />}
-          {current === "cameras" && <Cameras />}
-          {current === "events" && <Events fresh={lastEvents[0]?.id ?? 0} />}
-          {current === "accounts" && <Accounts />}
-          {current === "staff" && <Staff />}
-          {current === "settings" && <SettingsPage theme={theme} setTheme={setThemeState} setLang={setLangState} onServerChange={logout} />}
-        </main>
+        </div>
 
         <div className="toasts" aria-live="assertive">
           {toasts.map((x) => (
@@ -356,4 +380,13 @@ function PowerDialog({ t, onClose, onStopped }: { t: (k: string, v?: Record<stri
       </div>
     </Modal>
   );
+}
+
+/** The time in the header: a security console is read against the clock. */
+function Clock({ lang }: { lang: string }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const id = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(id); }, []);
+  const p = (n: number) => String(n).padStart(2, "0");
+  void lang;
+  return <span className="clock" aria-hidden="true">{p(now.getHours())}:{p(now.getMinutes())}:{p(now.getSeconds())}</span>;
 }
