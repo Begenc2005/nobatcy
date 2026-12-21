@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { catLabel } from "../site";
 import { api, imageUrl, socket, type Camera, type Ev, type Person, type Stats, type Track, type Zone } from "../api";
-import { Icon, initials, SecureImg, timeOf, useApp } from "../ui";
+import { CountUp, Icon, initials, SecureImg, timeOf, useApp } from "../ui";
 
 interface Meta { status: string; fps: number; tracks: Track[]; w: number; h: number }
 
@@ -130,12 +130,19 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
 
   return (
     <>
+      <div className="kpis stagger" role="group" aria-label={t("live.today")}>
+        <Kpi tone="teal" icon="eye" label={t("live.in_view")} value={stats?.in_view} />
+        <Kpi tone="green" icon="usercheck" label={t("live.recognized")} value={stats?.recognized_today} />
+        <Kpi tone="amber" icon="userx" label={t("live.unknown")} value={stats?.unknown_today} />
+        <Kpi tone="red" icon="siren" label={t("live.alerts")} value={stats?.alerts_today} onClick={() => go("events")} />
+        <Kpi tone="slate" icon="cameras" label={t("live.cameras_online")} value={stats?.cameras_online} total={stats?.cameras_total} />
+      </div>
       <div className="bento">
         {cam ? <Stage key={cam.id} camera={cam} /> : (
           <section className="stage pop"><p className="empty" style={{ color: "#c8d2da" }}>{cameras === null ? t("loading") : t("live.no_cameras")}</p></section>
         )}
 
-        <section className="glass panel pop col" style={{ flex: "1 1 340px", minWidth: 0, gap: 18 }} aria-label={t("live.last")}>
+        <section className={`glass panel pop col spot${intruder ? " spot-alert" : last ? " spot-ok" : ""}`} style={{ flex: "1 1 340px", minWidth: 0, gap: 18 }} aria-label={t("live.last")}>
           <div className="row between">
             <h2 className="small mute" style={{ fontWeight: 600 }}>{t(intruder ? "live.last_alert" : "live.last")}</h2>
             {last && <span className="chip">{t("live.match")}</span>}
@@ -192,7 +199,7 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
       </div>
 
       <div className="bento stagger">
-        <section className="glass panel col" style={{ flex: "2 1 420px", minWidth: 0, gap: 14 }} aria-label={t("live.cameras")}>
+        <section className="glass panel col" style={{ flex: "1 1 100%", minWidth: 0, gap: 14 }} aria-label={t("live.cameras")}>
           <div className="row between wrap">
             <h2 style={{ fontSize: 17 }}>{t("live.cameras")}</h2>
             {cameras && cameras.length > 0 && (
@@ -210,15 +217,20 @@ export default function Live({ stats, events }: { stats: Stats | null; events: E
           <p className="tiny mute">{t("live.cams_hint")}</p>
         </section>
 
-        <section className="glass panel col" style={{ flex: "1 1 240px", minWidth: 0 }} aria-label={t("live.today")}>
-          <h2 className="small mute" style={{ fontWeight: 600 }}>{t("live.today")}</h2>
-          <div className="stat"><span>{t("live.in_view")}</span><b>{stats?.in_view ?? "–"}</b></div>
-          <div className="stat"><span>{t("live.recognized")}</span><b>{stats?.recognized_today ?? "–"}</b></div>
-          <div className="stat"><span>{t("live.unknown")}</span><b style={{ color: "var(--signal)" }}>{stats?.unknown_today ?? "–"}</b></div>
-          <div className="stat"><span>{t("live.alerts")}</span><b style={{ color: "var(--danger)" }}>{stats?.alerts_today ?? "–"}</b></div>
-          <div className="stat"><span>{t("live.cameras_online")}</span><b>{stats ? `${stats.cameras_online}/${stats.cameras_total}` : "–"}</b></div>
-        </section>
       </div>
     </>
+  );
+}
+
+function Kpi({ tone, icon, label, value, total, onClick }: { tone: string; icon: string; label: string; value?: number; total?: number; onClick?: () => void }) {
+  const Tag = onClick ? "button" : "div";
+  return (
+    <Tag className={`kpi glass tone-${tone}`} onClick={onClick} type={onClick ? "button" : undefined}>
+      <span className="kpi-icon"><Icon name={icon} size={20} /></span>
+      <span className="kpi-text">
+        <span className="kpi-label">{label}</span>
+        <b className="kpi-value"><CountUp value={value} />{total != null && <small>/{total}</small>}</b>
+      </span>
+    </Tag>
   );
 }

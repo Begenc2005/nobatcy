@@ -92,6 +92,19 @@ export default function Auth({ lang, setLang, t, onUser }: { lang: Lang; setLang
 
   return (
     <div className="auth">
+      <aside className="auth-hero" aria-hidden="true">
+        <div className="hero-rings"><i /><i /><i /></div>
+        <div className="hero-body">
+          <Logo size={72} />
+          <h1>Nobatçy</h1>
+          <p>{t("auth.tagline")}</p>
+          <ul>
+            <li><Icon name="scan" size={18} />{t("auth.f1")}</li>
+            <li><Icon name="siren" size={18} />{t("auth.f2")}</li>
+            <li><Icon name="staff" size={18} />{t("auth.f3")}</li>
+          </ul>
+        </div>
+      </aside>
       <form className="panel glass pop" onSubmit={submit}>
         <div className="row between">
           <div className="brand"><Logo size={44} />Nobatçy</div>

@@ -57,9 +57,34 @@ const PATHS: Record<string, ReactNode> = {
   clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
   download: <><path d="M12 4v11M7 10.5l5 5 5-5" /><path d="M5 19.5h14" /></>,
   edit: <><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z" /><path d="M13.5 6.5l4 4" /></>,
+  eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="3" /></>,
+  userx: <><circle cx="10" cy="8" r="3.6" /><path d="M3.5 19.5c.7-3.6 3.3-5.6 6.5-5.6 1.4 0 2.700.4 3.700 1.100" /><path d="M16.5 15.5l4 4M20.5 15.5l-4 4" /></>,
+  usercheck: <><circle cx="10" cy="8" r="3.6" /><path d="M3.5 19.5c.7-3.6 3.3-5.6 6.5-5.6 1.4 0 2.700.4 3.700 1.100" /><path d="M15.5 17.5l2 2 3.5-4" /></>,
+  siren: <><path d="M6 18v-5a6 6 0 0112 0v5" /><path d="M4 18h16v3H4z" /><path d="M12 3v2M4.2 6.2l1.4 1.4M19.8 6.2l-1.4 1.4" /></>,
   staff: <><circle cx="9" cy="8" r="3.2" /><path d="M3.5 19c.6-3.4 2.8-5.2 5.5-5.2s4.9 1.8 5.5 5.2" /><path d="M16 11.5l1.6 1.6 3.2-3.4" /></>,
 };
 /** The Nobatçy mark: a shield with an open eye on the console's teal tile, the same as the program's icon. */
+/** A number that rolls to its new value instead of jumping (respects "reduce motion"). */
+export function CountUp({ value, ms = 700 }: { value: number | null | undefined; ms?: number }) {
+  const [shown, setShown] = useState(0);
+  const from = useRef(0);
+  useEffect(() => {
+    if (value == null) return;
+    const start = from.current, end = value, t0 = performance.now();
+    if (start === end || matchMedia("(prefers-reduced-motion: reduce)").matches) { from.current = end; setShown(end); return; }
+    let raf = 0;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+      const v = Math.round(start + (end - start) * e);
+      setShown(v);
+      if (k < 1) raf = requestAnimationFrame(step); else from.current = end;
+    };
+    raf = requestAnimationFrame(step);
+    return () => { cancelAnimationFrame(raf); from.current = end; };
+  }, [value, ms]);
+  return <>{value == null ? "–" : shown}</>;
+}
+
 export function Logo({ size = 44 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 120 120" aria-hidden="true" style={{ flex: "none", display: "block" }}>
@@ -247,7 +272,12 @@ export function SecureImg({ path, className, alt, fallback }: { path: string | n
     if (path) imageUrl(path).then((u) => { made = u; alive ? setUrl(u) : URL.revokeObjectURL(u); }).catch(() => undefined);
     return () => { alive = false; if (made) URL.revokeObjectURL(made); };
   }, [path]);
-  if (!url) return <div className={className} aria-label={alt}>{fallback}</div>;
+  if (!url) {
+    // No photo: initials on a soft colour of their own, the same for the same name every time.
+    let h = 0;
+    for (const ch of alt || String(fallback ?? "")) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    return <div className={`${className ?? ""} initials`} aria-label={alt} style={{ ["--h" as string]: h }}>{fallback}</div>;
+  }
   return <img className={className} src={url} alt={alt} />;
 }
 

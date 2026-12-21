@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isDesktop, localEngine, parseAddress, quit, startEngine } from "./desktop";
 import { api, ApiError, getServer, getToken, pref, setToken, socket, type Ev, type PassportRead, type Role, type Settings, type Stats, type User } from "./api";
 import { LANG_NAMES, LANGS, translate, type Lang } from "./i18n";
@@ -41,7 +41,18 @@ export default function App() {
   const settingsRef = useRef<Settings | null>(null);
   settingsRef.current = settings;
 
-  useEffect(() => { document.documentElement.dataset.theme = theme; pref.set("fr.theme", theme); }, [theme]);
+  const firstTheme = useRef(true);
+  useEffect(() => {
+    const root = document.documentElement;
+    // Colours glide from one theme to the other instead of jumping (not on the first paint).
+    if (!firstTheme.current) {
+      root.classList.add("theming");
+      window.setTimeout(() => root.classList.remove("theming"), 520);
+    }
+    firstTheme.current = false;
+    root.dataset.theme = theme;
+    pref.set("fr.theme", theme);
+  }, [theme]);
   useEffect(() => { document.documentElement.lang = lang; pref.set("fr.lang", lang); }, [lang]);
 
   const t = useCallback((key: string, vars?: Record<string, string | number>) => translate(lang, key, vars), [lang]);
@@ -152,6 +163,22 @@ export default function App() {
     go: (p: string, arg?: unknown) => { setPage(p); setPageArg(arg ?? null); },
   }, [user, lang, t, toast, settings, reloadSettings]);
 
+  // The highlight behind the chosen menu item glides to it (measured, so it follows any label length).
+  const navRef = useRef<HTMLElement>(null);
+  const [glow, setGlow] = useState({ y: 0, h: 0 });
+  const placeGlow = useCallback(() => {
+    const el = navRef.current?.querySelector<HTMLElement>('button[aria-current="page"]');
+    setGlow((g) => (el ? (g.y === el.offsetTop && g.h === el.offsetHeight ? g : { y: el.offsetTop, h: el.offsetHeight }) : g));
+  }, []);
+  useLayoutEffect(placeGlow);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const ro = new ResizeObserver(placeGlow);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [placeGlow, user]);
+
   if (!checked) return null;
   if (!user || !ctx) return <Auth lang={lang} setLang={setLangState} t={t} onUser={(u) => { setUser(u); setPage("live"); }} />;
 
@@ -165,7 +192,8 @@ export default function App() {
         <aside className="side" aria-label={t("nav.menu")}>
           <div className="brand"><Logo size={38} /><span>Nobatçy<small>{t(`mode.${settings?.site_mode ?? "hotel"}`)}</small></span></div>
           <div className="nav-label">{t("nav.menu")}</div>
-          <nav className="nav">
+          <nav className="nav" ref={navRef}>
+            <span className="nav-glow" aria-hidden="true" style={{ transform: `translateY(${glow.y}px)`, height: glow.h, opacity: glow.h ? 1 : 0 }} />
             {tabs.map((p) => (
               <button key={p} aria-current={p === current ? "page" : undefined} title={t(`nav.${p}`)} onClick={() => ctx.go(p)}>
                 <Icon name={p} size={19} /><span>{t(`nav.${p}`)}</span>
@@ -310,9 +338,10 @@ export default function App() {
 
         <div className="toasts" aria-live="assertive">
           {toasts.map((x) => (
-            <div key={x.id} className={`toast glass ${x.kind}`}>
-              {x.kind === "alert" && <span style={{ color: "var(--danger)" }}><Icon name="alert" /></span>}
-              {x.text}
+            <div key={x.id} className={`toast glass ${x.kind}`} style={{ ["--life" as string]: x.kind === "alert" ? "9s" : "4s" }}>
+              <span className="toast-icon"><Icon name={x.kind === "alert" ? "alert" : "check"} size={18} /></span>
+              <span className="grow">{x.text}</span>
+              <i className="toast-life" aria-hidden="true" />
             </div>
           ))}
         </div>
